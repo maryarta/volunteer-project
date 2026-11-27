@@ -5,19 +5,49 @@ spring:
     url: ${SPRING_DATASOURCE_URL}
     username: ${SPRING_DATASOURCE_USERNAME}
     password: ${SPRING_DATASOURCE_PASSWORD}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+    consumer:
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.use.type.headers: false
+        spring.json.value.default.type: ru.volunteerproject.authservice.data.ProfileCreated
+        spring.json.trusted.packages: ru.volunteerproject.authservice.data
 
 security:
   session:
-    ttl: ${SESSION_TTL:30d}
+    ttl: ${SESSION_TTL:7d}
   jwt:
-    issuer: ${JWT_ISSUER:http://localhost:8082}
-    audience: ${JWT_AUDIENCE:}
+    issuer: ${JWT_ISSUER:volunteer-app}
+    audience: ${JWT_AUDIENCE:volunteer-api}
     access-token-ttl: ${JWT_ACCESS_TOKEN_TTL:15m}
     key-id: ${JWT_KEY_ID:auth-2026-01}
     secret: ${JWT_SECRET}
+  cookie:
+    name: ${REFRESH_COOKIE_NAME:refreshToken}
+    path: ${REFRESH_COOKIE_PATH:/api/v1/auth}
+    secure: ${REFRESH_COOKIE_SECURE:true}
+    same-site: ${REFRESH_COOKIE_SAME_SITE:Strict}
+  origin:
+    allowed-origins: ${AUTH_ALLOWED_ORIGINS:http://localhost:8080}
+
+app:
+  kafka:
+    create-profile-topic: ${KAFKA_CREATE_PROFILE_TOPIC:profile-create-requests}
+    profile-created-topic: ${KAFKA_PROFILE_CREATED_TOPIC:profile-created-replies}
+    auth-group: ${KAFKA_AUTH_GROUP:auth-service}
+    reply-partition: ${KAFKA_REPLY_PARTITION:0}
 
 server:
-  port: ${SERVER_PORT:8082}
+  port: ${SERVER_PORT:8081}
 
 logging:
   pattern:

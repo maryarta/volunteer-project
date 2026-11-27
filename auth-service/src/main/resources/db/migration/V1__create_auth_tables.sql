@@ -19,6 +19,7 @@ CREATE TABLE sessions (
 
 CREATE INDEX ix_sessions_user_id ON sessions (user_id);
 CREATE INDEX ix_sessions_expires_at ON sessions (expires_at);
+CREATE INDEX ix_sessions_refresh_token_hash ON sessions (refresh_token_hash);
 
 CREATE TABLE outbox (
     id UUID PRIMARY KEY,
