@@ -1,87 +1,89 @@
-# Описание Auth Service
-`auth-service` отвечает за регистрацию аккаунтов, вход по email и паролю, управление сессиями и выпуск JWT access / refresh токенов.
+**English** | [Русский](ru/README.md)
 
-## Разделение данных пользователя между сервисами
+# Auth Service Overview
+`auth-service` is responsible for account registration, email/password login, session management, and issuing JWT access / refresh tokens.
 
-Сущность пользователя разделена между двумя независимыми базами данных:
+## Splitting User Data Between Services
 
-- **БД `auth-service`** хранит данные для аутентификации и сессий: `id` (UUID), `email`, `password_hash`, статус аккаунта (`pending_profile`, `active`, `registration_failed`) и таблицу `sessions`.
-- **БД `help-service`** хранит бизнес-профиль пользователя.
-- 
-Единый идентификатор `user_id` (UUID) генерируется один раз в `auth-service` и передается в `help-service`, чтобы оба сервиса ссылались на одного пользователя.
+The user entity is split across two independent databases:
 
-## Роль Kafka
+- **`auth-service` DB** stores authentication and session data: `id` (UUID), `email`, `password_hash`, account status (`pending_profile`, `active`, `registration_failed`), and the `sessions` table.
+- **`help-service` DB** stores the user's business profile.
 
-Kafka используется для асинхронного создания пользователя в `auth-service` и `help-service`:
+A shared `user_id` (UUID) is generated once in `auth-service` and passed to `help-service` so both services reference the same user.
 
-- Сервиса используют паттерн **Transactional Outbox**, чтобы гарантировать доставку событий брокера.
-- В сообщениях передаются технические идентификаторы (`message_id`, `user_id`, ключ партиционирования — `user_id`).
+## Role of Kafka
 
-## Сценарий создания пользователя
+Kafka is used for asynchronous user creation across `auth-service` and `help-service`:
 
-1. Клиент отправляет `POST /api/v1/auth/register` с `email` и `password` в `auth-service`.
-2. `auth-service` назначает `user_id`, сохраняет аккаунт со статусом `pending_profile` и исходящую команду `CreateProfile` в таблицу `outbox`. HTTP-запрос переводится в неблокирующее ожидание (`DeferredResult`).
-3. Фоновый `OutboxPublisher` отправляет `CreateProfile` в Kafka.
-4. `help-service` получает `CreateProfile` и создает пустой профиль (`profile_status = incomplete`) с тем же `user_id` и записывает ответ `ProfileCreated` в свой `outbox`, после чего публикует его в Kafka.
-5. `auth-service` получает `ProfileCreated` и переводит аккаунт из `pending_profile` в `active`.
-6. Если исходный HTTP-запрос еще ожидает ответ, `auth-service` создает сессию и возвращает `201 Created` с токенами. Если время ожидания уже истекло, клиенту возвращается `503 REGISTRATION_PENDING` без токенов, но фоновая активация завершается и пользователь может выполнить обычный `login`.
-7. Заполнение полей профиля выполняется позже напрямую в `help-service` уже с выданным access-токеном.
+- The services use the **Transactional Outbox** pattern to guarantee event delivery to the broker.
+- Messages carry technical identifiers (`message_id`, `user_id`, with `user_id` as the partitioning key).
 
-## База данных auth-service
+## User Creation Flow
+
+1. The client sends `POST /api/v1/auth/register` with `email` and `password` to `auth-service`.
+2. `auth-service` assigns a `user_id`, saves the account with status `pending_profile`, and inserts an outgoing `CreateProfile` command into the `outbox` table. The HTTP request enters a non-blocking wait (`DeferredResult`).
+3. The background `OutboxPublisher` sends `CreateProfile` to Kafka.
+4. `help-service` consumes `CreateProfile`, creates an empty profile (`profile_status = incomplete`) with the same `user_id`, writes a `ProfileCreated` reply to its own `outbox`, and publishes it to Kafka.
+5. `auth-service` consumes `ProfileCreated` and transitions the account from `pending_profile` to `active`.
+6. If the original HTTP request is still waiting for a response, `auth-service` creates a session and returns `201 Created` with tokens. If the wait timeout has already elapsed, the client receives `503 REGISTRATION_PENDING` without tokens, while background activation completes and the user can perform a regular `login`.
+7. Filling in profile fields happens later directly in `help-service` using the issued access token.
+
+## auth-service Database
 ```mermaid
 erDiagram
     Users ||..o{ Sessions : has
     Users {
-        uuid id PK "Идентификатор пользователя"
-        text email UK "Email для входа; NOT NULL"
-        text password_hash "Хеш пароля; NOT NULL"
+        uuid id PK "User identifier"
+        text email UK "Login email; NOT NULL"
+        text password_hash "Password hash; NOT NULL"
         text status "pending_profile, active, registration_failed"
     }
 
     Sessions {
         uuid session_id PK
         uuid user_id FK
-        text refresh_token_hash "Хеш текущего refresh-токена"
-        timestamp created_at "Дата создания сессии"
-        timestamp updated_at "Дата изменения сессии"
-        timestamp refreshed_at "Последнее успешное обновление токенов"
-        timestamp expires_at "Срок действия refresh-токена"
-        timestamp revoked_at "Дата отзыва; NULL — не отозвана"
+        text refresh_token_hash "Hash of the current refresh token"
+        timestamp created_at "Session creation timestamp"
+        timestamp updated_at "Session update timestamp"
+        timestamp refreshed_at "Last successful token refresh"
+        timestamp expires_at "Refresh token expiration time"
+        timestamp revoked_at "Revocation timestamp; NULL if not revoked"
     }
 
     Outbox {
-        uuid id PK "message_id; неизменный при повторной отправке"
-        uuid user_id "ID пользователя; без FK"
+        uuid id PK "message_id; unchanged on retry"
+        uuid user_id "User ID; no FK"
         varchar message_type "CreateProfile"
-        varchar topic "Топик Kafka"
-        json payload "Данные сообщения"
+        varchar topic "Kafka topic"
+        json payload "Message payload"
         varchar status "pending, published"
-        timestamp created_at "Дата создания"
-        timestamp published_at "Подтверждение публикации; NULL до отправки"
-        int attempt_count "Количество попыток; DEFAULT 0"
-        timestamp next_attempt_at "Следующая попытка; изначально created_at"
-        text last_error "Последняя ошибка отправки; NULL допустим"
+        timestamp created_at "Creation timestamp"
+        timestamp published_at "Publish confirmation; NULL before sending"
+        int attempt_count "Number of attempts; DEFAULT 0"
+        timestamp next_attempt_at "Next retry time; initially created_at"
+        text last_error "Last send error; NULL allowed"
     }
 ```
 
-### Работа с веб-клиентом
-- **Токены:** `accessToken` (JWT) возвращается в JSON, хранится в памяти JS и передается в заголовке `Authorization: Bearer <token>`. `refreshToken` передается только через `HttpOnly` cookie (`Set-Cookie` / `Cookie`) с заголовком ответа `Cache-Control: no-store`.
-- **Защита и конфиг:** эндпоинты `/api/v1/auth/**` проверяют заголовок `Origin` по списку `allowed-origins` (`403` при несовпадении). Параметры cookie (`name`, `path=/api/v1/auth`, `secure=true`, `same-site=Strict`) и `allowed-origins` задаются в `application.yml` и переопределяются через переменные окружения.
-- **Размещение фронтенда:** по умолчанию настроен один origin (`SameSite=Strict`, без CORS на `api-gateway`). Для другого домена достаточно обновить `AUTH_ALLOWED_ORIGINS` (при необходимости `REFRESH_COOKIE_SAME_SITE` / `REFRESH_COOKIE_SECURE`) и включить CORS на `api-gateway`.
+### Web Client Integration
+- **Tokens:** `accessToken` (JWT) is returned in JSON, stored in JS memory, and sent in the `Authorization: Bearer <token>` header. `refreshToken` is transmitted only via an `HttpOnly` cookie (`Set-Cookie` / `Cookie`) with the `Cache-Control: no-store` response header.
+- **Security and Configuration:** `/api/v1/auth/**` endpoints validate the `Origin` header against `allowed-origins` (`403` on mismatch). Cookie parameters (`name`, `path=/api/v1/auth`, `secure=true`, `same-site=Strict`) and `allowed-origins` are configured in `application.yml` and can be overridden via environment variables.
+- **Frontend Hosting:** Single-origin deployment is configured by default (`SameSite=Strict`, no CORS on `api-gateway`). For a different domain, update `AUTH_ALLOWED_ORIGINS` (and `REFRESH_COOKIE_SAME_SITE` / `REFRESH_COOKIE_SECURE` if needed) and enable CORS on `api-gateway`.
 
-### Конфигурация Kafka
+### Kafka Configuration
 
-Параметры подключения к Kafka и имена топиков задаются в `application.yml` и могут переопределяться через переменные окружения:
+Kafka connection settings and topic names are defined in `application.yml` and can be overridden via environment variables:
 
-| Свойство | Переменная окружения | Значение по умолчанию | Назначение |
+| Property | Environment Variable | Default Value | Purpose |
 | --- | --- | --- | --- |
-| `spring.kafka.bootstrap-servers` | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Адреса брокеров Kafka |
-| `app.kafka.create-profile-topic` | `KAFKA_CREATE_PROFILE_TOPIC` | `profile-create-requests` | Топик исходящих команд `CreateProfile` в `help-service` |
-| `app.kafka.profile-created-topic` | `KAFKA_PROFILE_CREATED_TOPIC` | `profile-created-replies` | Топик входящих ответов `ProfileCreated` от `help-service` |
-| `app.kafka.auth-group` | `KAFKA_AUTH_GROUP` | `auth-service` | Идентификатор consumer-группы для чтения `ProfileCreated` |
-| `app.kafka.reply-partition` | `KAFKA_REPLY_PARTITION` | `0` | Партиция топика ответов, закрепленная за текущим инстансом `auth-service` |
+| `spring.kafka.bootstrap-servers` | `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka broker addresses |
+| `app.kafka.create-profile-topic` | `KAFKA_CREATE_PROFILE_TOPIC` | `profile-create-requests` | Topic for outgoing `CreateProfile` commands to `help-service` |
+| `app.kafka.profile-created-topic` | `KAFKA_PROFILE_CREATED_TOPIC` | `profile-created-replies` | Topic for incoming `ProfileCreated` replies from `help-service` |
+| `app.kafka.auth-group` | `KAFKA_AUTH_GROUP` | `auth-service` | Consumer group ID for reading `ProfileCreated` |
+| `app.kafka.reply-partition` | `KAFKA_REPLY_PARTITION` | `0` | Reply topic partition assigned to this `auth-service` instance |
 
-**Особенности настройки:**
-- **Продюсер (`OutboxPublisher`):** отправляет JSON-сообщения как строки (`StringSerializer`) с ключом `user_id`, `acks=all` и `enable.idempotence=true` из таблицы `outbox`.
-- **Консьюмер (`ProfileCreatedListener`):** читает `ProfileCreated` через `JsonDeserializer` с `spring.json.use.type.headers=false` и типом `ProfileCreated`; `auto-offset-reset=earliest` предотвращает потерю событий при первом запуске группы.
-- **Партиция ответов (`reply-partition`):** передается в `CreateProfile`, чтобы `help-service` публиковал `ProfileCreated` в партицию того инстанса `auth-service`, который держит открытый `DeferredResult`.
+**Configuration Notes:**
+- **Producer (`OutboxPublisher`):** sends JSON messages from the `outbox` table as strings (`StringSerializer`) keyed by `user_id`, with `acks=all` and `enable.idempotence=true`.
+- **Consumer (`ProfileCreatedListener`):** reads `ProfileCreated` via `JsonDeserializer` with `spring.json.use.type.headers=false` and target type `ProfileCreated`; `auto-offset-reset=earliest` prevents losing events when the consumer group starts for the first time.
+- **Reply Partition (`reply-partition`):** passed inside `CreateProfile` so `help-service` publishes `ProfileCreated` to the partition of the `auth-service` instance holding the open `DeferredResult`.
