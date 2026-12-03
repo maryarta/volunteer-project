@@ -1,41 +1,41 @@
 openapi: 3.0.3
 info:
-  title: API заявок на волонтерскую помощь
+  title: Volunteer Help Requests API
   version: 1.0.0
   description: |-
-    API заявок на волонтерскую помощь и откликов.
-    Просмотр заявок публичный; изменения и личные списки требуют Bearer-токен.
-    Статус заявок:
-    open — поиск волонтеров, in_progress — выполнение, closed — закрыта без выполнения,
-    completed — выполнена.
+    API for volunteer help requests and responses.
+    Viewing requests is public; modifications and personal lists require a Bearer token.
+    Task statuses:
+    open — looking for volunteers, in_progress — in progress, closed — closed without completion,
+    completed — completed.
 tags:
   - name: Auth
     description: |-
-      Регистрация и вход по email и паролю. JWT access действует до 15 минут;
-      сессия действует 7 дней без обновления и продлевается на 7 дней при каждом refresh,
-      но не более 28 дней с момента создания.
-      JWT sub содержит UUID пользователя (назначается Auth, общий для всех сервисов).
-      При разных origin нужны credentials и CORS с явным разрешенным origin.
-      Восстановление пароля и подтверждение email запланированы на будущую версию.
+      Registration and login via email and password. JWT access token is valid for up to 15 minutes;
+      a session is valid for 7 days without refresh and is extended by 7 days on each refresh,
+      up to a maximum of 28 days from creation.
+      JWT sub contains the user UUID (assigned by Auth, shared across all services).
+      Cross-origin requests require credentials and CORS with an explicitly allowed origin.
+      Password recovery and email verification are planned for a future version.
   - name: Tasks
-    description: Заявки на помощь
+    description: Help requests
   - name: TaskResponses
-    description: Отклики волонтеров
+    description: Volunteer responses
 paths:
   /api/v1/auth/register:
     post:
       tags: [Auth]
       operationId: registerUser
-      summary: Зарегистрировать аккаунт и войти
+      summary: Register an account and log in
       description: |-
-        Создает аккаунт по email и паролю и пустой профиль. После активации аккаунта автоматически создает
-        сессию и выдает токены; заполнение профиля для входа не требуется.
-        Сессия создается на 7 дней и при обновлении токена продлевается на 7 дней,
-        но не более 28 дней с момента создания.
-        201 возвращается только после активации. Если подтверждение создания профиля
-        не получено за время ожидания, возвращается 503 REGISTRATION_PENDING без токенов.
-        При регистрация продолжается в фоне, аккаунт не удаляется; после активации
-        пользователь может войти через login. Повтор регистрации занятого email — 409.
+        Creates an account with email and password along with an empty profile. After account activation,
+        automatically creates a session and issues tokens; completing the profile is not required to log in.
+        The session is created for 7 days and extended by 7 days on each token refresh,
+        up to a maximum of 28 days from creation.
+        201 is returned only after activation. If profile creation confirmation
+        is not received within the wait timeout, 503 REGISTRATION_PENDING is returned without tokens.
+        Registration continues in the background and the account is not deleted; once activated,
+        the user can sign in via login. Attempting to register an existing email returns 409.
       security: []
       requestBody:
         $ref: '#/components/requestBodies/AuthCredentials'
@@ -47,13 +47,13 @@ paths:
         '403':
           $ref: '#/components/responses/AuthOriginRejected'
         '409':
-          description: Email уже занят, в том числе регистрацией в обработке (EMAIL_ALREADY_EXISTS).
+          description: Email is already taken, including by a pending registration (EMAIL_ALREADY_EXISTS).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '503':
-          description: Активация еще не завершена (REGISTRATION_PENDING); токены не выданы.
+          description: Activation is not yet complete (REGISTRATION_PENDING); no tokens issued.
           content:
             application/json:
               schema:
@@ -62,12 +62,12 @@ paths:
     post:
       tags: [Auth]
       operationId: login
-      summary: Войти в аккаунт
+      summary: Log in to an account
       description: |-
-        Проверяет email и пароль активного аккаунта, создает сессию на 7 дней
-        и выдает токены. Неверный email или пароль дают ошибку 401
-        INVALID_CREDENTIALS. Для верных данных аккаунта pending_profile — 409
-        ACCOUNT_NOT_ACTIVE; клиент может повторить вход после активации.
+        Verifies the email and password of an active account, creates a 7-day session,
+        and issues tokens. Invalid email or password returns 401
+        INVALID_CREDENTIALS. Valid credentials for a pending_profile account return 409
+        ACCOUNT_NOT_ACTIVE; the client may retry login after activation.
       security: []
       requestBody:
         $ref: '#/components/requestBodies/AuthCredentials'
@@ -81,7 +81,7 @@ paths:
         '403':
           $ref: '#/components/responses/AuthOriginRejected'
         '409':
-          description: Аккаунт еще не активирован (ACCOUNT_NOT_ACTIVE).
+          description: Account is not yet activated (ACCOUNT_NOT_ACTIVE).
           content:
             application/json:
               schema:
@@ -90,13 +90,13 @@ paths:
     post:
       tags: [Auth]
       operationId: refreshTokens
-      summary: Обновить access и заменить refresh
+      summary: Refresh access token and rotate refresh token
       description: |-
-        Принимает текущий refresh; тело запроса и access не требуются.
-        Проверяет хеш refresh, отсутствие отзыва и now < sessionExpiresAt.
-        Заменяет refresh, продлевает sessionExpiresAt до min(now + 7 дней, createdAt + 28 дней)
-        и выдает новый access.
-        Истекшая или отозванная сессия — 401; требуется повторный вход.
+        Accepts the current refresh token; request body and access token are not required.
+        Verifies the refresh token hash, ensures the session is not revoked, and checks now < sessionExpiresAt.
+        Rotates the refresh token, extends sessionExpiresAt to min(now + 7 days, createdAt + 28 days),
+        and issues a new access token.
+        An expired or revoked session returns 401; re-login is required.
       security:
         - refreshCookie: []
       responses:
@@ -110,25 +110,25 @@ paths:
     post:
       tags: [Auth]
       operationId: logout
-      summary: Завершить текущую сессию
+      summary: Terminate the current session
       description: |-
-        По refresh отзывает соответствующую сессию.
-        Тело запроса и access не требуются. Другие сессии пользователя не отзываются.
-        Уже выданный JWT access действует до своего срока: проверки отзыва сессии
-        на каждом запросе нет. Клиент удаляет сохраненный access после выхода.
-        Отсутствующий, истекший, отозванный или уже замененный refresh — 401.
+        Revokes the corresponding session using the refresh token.
+        Request body and access token are not required. Other user sessions are not revoked.
+        An already issued JWT access token remains valid until it expires: session revocation
+        is not checked on every request. The client discards the stored access token after logout.
+        Missing, expired, revoked, or already rotated refresh token returns 401.
       security:
         - refreshCookie: []
       responses:
         '204':
-          description: Сессия отозвана; ответ без тела.
+          description: Session revoked; empty response body.
           headers:
             Set-Cookie:
               $ref: '#/components/headers/ClearRefreshCookie'
             Cache-Control:
               $ref: '#/components/headers/NoStore'
         '401':
-          description: Refresh отсутствует или недействителен; активная сессия не отозвана.
+          description: Refresh token is missing or invalid; no active session was revoked.
           headers:
             Set-Cookie:
               $ref: '#/components/headers/ClearRefreshCookie'
@@ -140,16 +140,16 @@ paths:
           $ref: '#/components/responses/AuthOriginRejected'
   /api/v1/help/tasks:
     post:
-      summary: Создать заявку
+      summary: Create a task
       description: |-
-        Доступно авторизованным пользователям. Автор определяется по токену.
-        Описание помощи и место обязательны.
-        Фотографии, видео, количество волонтеров и предложение взамен необязательны.
+        Available to authenticated users. The author is determined from the token.
+        Help description and location are required.
+        Photos, videos, number of volunteers, and offer in return are optional.
 
-        Начальный статус — open. Описание до 1000 символов, максимум 10 файлов.
-        Если volunteersNeeded не указан, число участников не ограничено.
-        Если количество участников не указано, начало выполнения возможно только вручную автором.
-        searchDeadline необязателен; если передан, должен быть в будущем, иначе 400.
+        Initial status is open. Description up to 1000 characters, maximum 10 files.
+        If volunteersNeeded is not specified, the number of participants is unlimited.
+        If the number of participants is not specified, work can only be started manually by the author.
+        searchDeadline is optional; if provided, it must be in the future, otherwise 400.
       operationId: createTask
       tags:
         - Tasks
@@ -166,7 +166,7 @@ paths:
                 contentType: image/*, video/*
       responses:
         '201':
-          description: Заявка создана
+          description: Task created
           content:
             application/json:
               schema:
@@ -180,13 +180,13 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
     get:
-      summary: Получить список заявок
+      summary: List tasks
       description: |-
-        Публичный список заявок.
-        Для authorId=me или assigneeId=me требуется действительный токен (иначе 401).
-        При передаче конкретного ID фильтра просмотр остается публичным.
-        assigneeId выбирает заявки с одобренным участием, включая выполненные;
-        отозванное участие в этот список не входит. Без фильтра статуса возвращаются все статусы.
+        Public list of tasks.
+        authorId=me or assigneeId=me requires a valid token (otherwise 401).
+        When a specific ID filter is passed, viewing remains public.
+        assigneeId selects tasks with approved participation, including completed ones;
+        withdrawn participation is not included in this list. Without a status filter, all statuses are returned.
       operationId: listTasks
       tags:
         - Tasks
@@ -196,12 +196,12 @@ paths:
       parameters:
         - name: status
           in: query
-          description: Необязательный фильтр по статусу; без него возвращаются все статусы.
+          description: Optional status filter; omitted returns all statuses.
           schema:
             $ref: '#/components/schemas/TaskStatus'
         - name: authorId
           in: query
-          description: ID автора или me для текущего пользователя.
+          description: Author ID, or me for the current user.
           schema:
             oneOf:
               - type: string
@@ -210,7 +210,7 @@ paths:
                 enum: [me]
         - name: assigneeId
           in: query
-          description: ID одобренного исполнителя или me.
+          description: Approved assignee ID, or me.
           schema:
             oneOf:
               - type: string
@@ -221,7 +221,7 @@ paths:
         - $ref: '#/components/parameters/Offset'
       responses:
         '200':
-          description: Страница списка заявок; при отсутствии результатов items пуст.
+          description: Page of tasks; items is empty if no results match.
           content:
             application/json:
               schema:
@@ -239,7 +239,7 @@ paths:
                   total:
                     type: integer
                     minimum: 0
-                    description: Общее количество заявок с учетом фильтра.
+                    description: Total number of tasks matching the filter.
                   limit:
                     type: integer
                     minimum: 1
@@ -255,15 +255,15 @@ paths:
     parameters:
       - $ref: '#/components/parameters/TaskId'
     get:
-      summary: Получить заявку
-      description: Публичный просмотр конкретной заявки.
+      summary: Get a task
+      description: Public view of a specific task.
       operationId: getTask
       tags:
         - Tasks
       security: []
       responses:
         '200':
-          description: Заявка найдена
+          description: Task found
           content:
             application/json:
               schema:
@@ -271,16 +271,16 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
     patch:
-      summary: Изменить заявку
+      summary: Update a task
       description: |-
-        Только автор может изменить заявку в open или in_progress, иначе 409.
-        Пропущенные поля сохраняют значения. files добавляет вложения, removeFileIds удаляет их.
-        После добавления должно остаться не более 10 файлов, иначе 400.
-        Пустая строка offer очищает предложение взамен. Автор и исполнители не меняются напрямую.
-        Если в open новое volunteersNeeded равно числу одобренных участников (не менее одного),
-        заявка автоматически переходит в in_progress. Меньшее количество — 409.
-        Увеличение количества в in_progress не открывает набор: автор отдельно возвращает заявку в open.
-        Все изменения, включая автоматический переход статуса, применяются атомарно.
+        Only the author can update a task in open or in_progress status, otherwise 409.
+        Omitted fields keep their current values. files adds attachments, removeFileIds removes them.
+        After adding, no more than 10 files may remain, otherwise 400.
+        An empty offer string clears the offer in return. Author and assignees cannot be changed directly.
+        If in open status the new volunteersNeeded equals the number of approved participants (at least one),
+        the task automatically transitions to in_progress. A lower value returns 409.
+        Increasing the count in in_progress does not reopen recruitment: the author must explicitly return the task to open.
+        All changes, including automatic status transitions, are applied atomically.
       operationId: updateTask
       tags:
         - Tasks
@@ -297,7 +297,7 @@ paths:
                 contentType: image/*, video/*
       responses:
         '200':
-          description: Заявка изменена
+          description: Task updated
           content:
             application/json:
               schema:
@@ -317,12 +317,12 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
     delete:
-      summary: Удалить заявку
+      summary: Delete a task
       description: |-
-        Автор может удалить заявку в статусе open, in_progress или closed.
-        Если заявка уже была переведена в completed, 409 Conflict.
-        При успешном удалении сервер возвращает 204 без тела. 
-        Заявка и ее отклики исчезают из списков и недоступны по ID (404).
+        The author can delete a task in open, in_progress, or closed status.
+        If the task is already in completed status, returns 409 Conflict.
+        On successful deletion, the server returns 204 with no body.
+        The task and its responses disappear from lists and are no longer accessible by ID (404).
       operationId: deleteTask
       tags:
         - Tasks
@@ -330,7 +330,7 @@ paths:
         - bearerAuth: []
       responses:
         '204':
-          description: Заявка удалена
+          description: Task deleted
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -343,13 +343,13 @@ paths:
     parameters:
       - $ref: '#/components/parameters/TaskId'
     post:
-      summary: Откликнуться на заявку
+      summary: Respond to a task
       description: |-
-        Только авторизованный пользователь; volunteerId определяется по токену.
-        Создает новый отклик pending, не назначая исполнителя и не меняя статус заявки.
-        Автор не может откликаться на свою заявку (403). Если acceptingResponses=false — 409.
-        После rejected, withdrawn или cancelled можно создать новый отклик с новым ID.
-        Тело запроса не требуется.
+        Authenticated users only; volunteerId is determined from the token.
+        Creates a new pending response without assigning the volunteer or changing the task status.
+        The author cannot respond to their own task (403). If acceptingResponses=false, returns 409.
+        After rejected, withdrawn, or cancelled, a new response with a new ID can be created.
+        No request body is required.
       operationId: createTaskResponse
       tags:
         - TaskResponses
@@ -357,7 +357,7 @@ paths:
         - bearerAuth: []
       responses:
         '201':
-          description: Отклик создан и ожидает одобрения автора
+          description: Response created and awaiting author approval
           content:
             application/json:
               schema:
@@ -371,8 +371,8 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
     get:
-      summary: Получить отклики на заявку
-      description: Только автор заявки. Возвращает все отклики, включая отклоненные и отозванные.
+      summary: List responses for a task
+      description: Task author only. Returns all responses, including rejected and withdrawn ones.
       operationId: listTaskResponses
       tags:
         - TaskResponses
@@ -380,7 +380,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: Операция выполнена
+          description: Operation succeeded
           content:
             application/json:
               schema:
@@ -396,7 +396,7 @@ paths:
       parameters:
         - name: status
           in: query
-          description: Необязательный фильтр статуса отклика; без фильтра — вся история.
+          description: Optional response status filter; omitted returns the full history.
           schema:
             $ref: '#/components/schemas/ResponseStatus'
         - $ref: '#/components/parameters/Limit'
@@ -406,9 +406,8 @@ paths:
       - $ref: '#/components/parameters/TaskId'
       - $ref: '#/components/parameters/ResponseId'
     get:
-      summary: Получить отклик
-      description: Доступен автору заявки и автору отклика. Отсутствующий отклик или отклик другой заявки
-        — 404.
+      summary: Get a response
+      description: Available to the task author and the response author. A missing response or one belonging to another task returns 404.
       operationId: getTaskResponse
       tags:
         - TaskResponses
@@ -416,7 +415,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: Операция выполнена
+          description: Operation succeeded
           content:
             application/json:
               schema:
@@ -428,19 +427,19 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
     patch:
-      summary: Одобрить или отклонить отклик
+      summary: Approve or reject a response
       description: |-
-        Только автор заявки. status=approved или rejected.
-        Отклик другой заявки — 404. Заявка должна быть в open, иначе 409.
-        Одобрение добавляет волонтера в assigneeIds. Если volunteersNeeded задан и число
-        одобренных участников достигло этого значения, заявка автоматически переходит в in_progress.
-        Если нужно несколько участников и одобрены не все, заявка остается open.
-        Если количество не указано, автоматического старта нет.
-        При отсутствии мест — 409.
-        Остальные отклики pending при старте сохраняются: решения по ним возможны после возврата в open.
-        Отклонение не назначает участника; причина необязательна.
-        Повтор уже принятого решения возвращает текущий отклик (200), даже после старта заявки;
-        другое решение для обработанного отклика — 409.
+        Task author only. status=approved or rejected.
+        A response belonging to another task returns 404. The task must be in open status, otherwise 409.
+        Approving adds the volunteer to assigneeIds. If volunteersNeeded is set and the number of
+        approved participants reaches this value, the task automatically transitions to in_progress.
+        If multiple participants are needed and not all are approved yet, the task remains open.
+        If the count is not specified, there is no automatic start.
+        If no spots are available, returns 409.
+        Remaining pending responses are preserved upon start: decisions on them are possible after returning to open.
+        Rejecting does not assign the participant; reason is optional.
+        Repeating an already made decision returns the current response (200), even after the task has started;
+        a different decision for an already processed response returns 409.
       operationId: decideTaskResponse
       tags:
         - TaskResponses
@@ -448,7 +447,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: Операция выполнена
+          description: Operation succeeded
           content:
             application/json:
               schema:
@@ -470,17 +469,17 @@ paths:
             schema:
               $ref: '#/components/schemas/DecideTaskResponseRequest'
     delete:
-      summary: Отозвать отклик или отказаться от участия
+      summary: Withdraw a response or opt out of participation
       description: |-
-        Только автор отклика. pending → withdrawn означает отзыв отклика.
-        approved → withdrawn разрешен в open и in_progress и означает отказ от участия:
-        волонтер удаляется из assigneeIds.
-        Если в in_progress остались участники, статус сохраняется; автор может открыть добор.
-        Если ушел последний участник, заявка автоматически возвращается в open.
-        Если при таком возврате старый searchDeadline уже истек, заявка сразу закрывается
-        с closeReason=search_expired; автор может открыть ее заново с новым сроком или без срока.
-        Отказ от участия в completed запрещен (409). rejected и cancelled менять нельзя (409).
-        Повтор для withdrawn возвращает 200 без изменений. Отклик другой заявки — 404.
+        Response author only. pending → withdrawn means withdrawing the response.
+        approved → withdrawn is allowed in open and in_progress and means opting out of participation:
+        the volunteer is removed from assigneeIds.
+        If participants remain in in_progress, the status is kept; the author may reopen recruitment.
+        If the last participant leaves, the task automatically returns to open.
+        If on such return the previous searchDeadline has already expired, the task is immediately closed
+        with closeReason=search_expired; the author may reopen it with a new deadline or without a deadline.
+        Opting out in completed is forbidden (409). rejected and cancelled cannot be changed (409).
+        Repeating for withdrawn returns 200 without changes. A response belonging to another task returns 404.
       operationId: withdrawTaskResponse
       tags:
         - TaskResponses
@@ -488,7 +487,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: Операция выполнена
+          description: Operation succeeded
           content:
             application/json:
               schema:
@@ -503,9 +502,8 @@ paths:
           $ref: '#/components/responses/Conflict'
   /api/v1/help/me/responses:
     get:
-      summary: Получить свои отклики
-      description: Пользователь определяется по токену. Возвращает свои отклики и решения по ним, включая
-        историю повторных откликов.
+      summary: List current user's responses
+      description: User is determined from the token. Returns the user's responses and decisions on them, including the history of repeated responses.
       operationId: listMyResponses
       tags:
         - TaskResponses
@@ -513,7 +511,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: Операция выполнена
+          description: Operation succeeded
           content:
             application/json:
               schema:
@@ -525,12 +523,12 @@ paths:
       parameters:
         - name: status
           in: query
-          description: Необязательный фильтр статуса отклика; без фильтра — вся история.
+          description: Optional response status filter; omitted returns the full history.
           schema:
             $ref: '#/components/schemas/ResponseStatus'
         - name: taskId
           in: query
-          description: Необязательный фильтр по заявке.
+          description: Optional filter by task.
           schema:
             type: string
             minLength: 1
@@ -540,29 +538,29 @@ paths:
     parameters:
       - $ref: '#/components/parameters/TaskId'
     patch:
-      summary: Изменить статус заявки
+      summary: Change task status
       description: |-
-        Только автор может менять статус вручную; волонтеру возвращается 403.
-        Разрешенные переходы:
-        - open → in_progress: есть хотя бы один одобренный участник; можно начать до заполнения мест.
-        - in_progress → open: автор открывает добор; имеющиеся участники сохраняются.
-          Если количество задано, должны быть свободные места, иначе 409.
-        - open или in_progress → closed: автор закрывает заявку без выполнения.
-        - closed → open: автор повторно открывает поиск.
-        - in_progress → completed: автор отмечает выполнение всей заявки.
-        completed — конечное состояние. Другие переходы и повтор текущего статуса — 409.
-        При переходе в open обязательно передать searchDeadline: будущую дату либо null
-        для поиска без срока; прошедшая дата или отсутствие поля — 400.
-        При закрытии pending и approved становятся cancelled, assigneeIds очищается;
-        отклики сохраняются в истории и не восстанавливаются при повторном открытии.
-        При завершении approved и assigneeIds сохраняются, pending становятся rejected
-        с причиной «Заявка завершена». Новые отклики и изменения в completed запрещены.
-        reason — необязательное публичное пояснение при закрытии; для других переходов запрещено.
-        Все связанные изменения атомарны. Если срок поиска истек в open, сервер сначала
-        закрывает заявку с closeReason=search_expired; переходы оцениваются из closed.
-        Срок не закрывает заявку в in_progress.
-        При ручном закрытии closeReason=author_closed, reason записывается в closeComment.
-        При автоматическом закрытии применяются те же правила отмены откликов.
+        Only the author can change status manually; volunteers receive 403.
+        Allowed transitions:
+        - open → in_progress: at least one approved participant exists; can start before all spots are filled.
+        - in_progress → open: author reopens recruitment; existing participants are kept.
+          If a count is specified, open spots must be available, otherwise 409.
+        - open or in_progress → closed: author closes the task without completion.
+        - closed → open: author reopens the search.
+        - in_progress → completed: author marks the entire task as completed.
+        completed is a terminal state. Other transitions and repeating the current status return 409.
+        When transitioning to open, searchDeadline must be provided: a future date or null
+        for an open-ended search; a past date or missing field returns 400.
+        On closing, pending and approved become cancelled and assigneeIds is cleared;
+        responses remain in history and are not restored on reopening.
+        On completion, approved and assigneeIds are preserved, and pending become rejected
+        with the reason "Task completed". New responses and edits in completed are forbidden.
+        reason is an optional public explanation when closing; forbidden for other transitions.
+        All related changes are atomic. If the search deadline expires while open, the server first
+        closes the task with closeReason=search_expired; transitions are then evaluated from closed.
+        The deadline does not close a task in in_progress.
+        On manual close, closeReason=author_closed and reason is stored in closeComment.
+        On automatic close, the same response cancellation rules apply.
       operationId: changeTaskStatus
       tags:
         - Tasks
@@ -570,7 +568,7 @@ paths:
         - bearerAuth: []
       responses:
         '200':
-          description: Операция выполнена
+          description: Operation succeeded
           content:
             application/json:
               schema:
@@ -597,7 +595,7 @@ components:
       type: apiKey
       in: cookie
       name: refreshToken
-      description: Текущий refresh-токен сессии; передается браузером в HttpOnly cookie.
+      description: Current session refresh token; sent by the browser in an HttpOnly cookie.
     bearerAuth:
       type: http
       scheme: bearer
@@ -606,7 +604,7 @@ components:
       name: taskId
       in: path
       required: true
-      description: Идентификатор заявки.
+      description: Task identifier.
       schema:
         type: string
         minLength: 1
@@ -615,14 +613,14 @@ components:
       name: responseId
       in: path
       required: true
-      description: Идентификатор отклика, принадлежащего указанной заявке.
+      description: Identifier of a response belonging to the specified task.
       schema:
         type: string
         minLength: 1
     Limit:
       name: limit
       in: query
-      description: Размер страницы.
+      description: Page size.
       schema:
         type: integer
         minimum: 1
@@ -631,27 +629,27 @@ components:
     Offset:
       name: offset
       in: query
-      description: 'Число пропускаемых записей. Порядок: createdAt по убыванию, затем id по возрастанию.'
+      description: 'Number of records to skip. Order: createdAt descending, then id ascending.'
       schema:
         type: integer
         minimum: 0
         default: 0
   headers:
     NoStore:
-      description: Запрет кеширования ответа с токенами.
+      description: Prevents caching of responses containing tokens.
       schema:
         type: string
         enum: [no-store]
     RefreshCookie:
       description: |-
-        Новый refresh; Secure; HttpOnly; SameSite=Strict; Path=/api/v1/auth; без Domain.
-        Max-Age — оставшееся время до sessionExpiresAt в секундах (не более 604800):
-        при ротации срок продлевается до 7 дней, но ограничен 28 днями от создания сессии. Значение refresh не возвращается в JSON.
+        New refresh token; Secure; HttpOnly; SameSite=Strict; Path=/api/v1/auth; no Domain.
+        Max-Age is the remaining time until sessionExpiresAt in seconds (at most 604800):
+        on rotation, lifetime is extended up to 7 days, capped at 28 days from session creation. The refresh value is not returned in JSON.
       schema:
         type: string
       example: refreshToken=opaque-token; Path=/api/v1/auth; Max-Age=604800; HttpOnly; Secure; SameSite=Strict
     ClearRefreshCookie:
-      description: Удаляет refresh cookie с теми же Path и атрибутами.
+      description: Clears the refresh cookie with the same Path and attributes.
       schema:
         type: string
       example: refreshToken=; Path=/api/v1/auth; Max-Age=0; HttpOnly; Secure; SameSite=Strict
@@ -671,14 +669,14 @@ components:
         email:
           type: string
           format: email
-          description: Email аккаунта; правило нормализации должно совпадать при регистрации и входе.
+          description: Account email; normalization rules must match between registration and login.
           example: volunteer@example.com
         password:
           type: string
           format: password
           minLength: 1
           writeOnly: true
-          description: Пароль; окончательная политика сложности определяется отдельно.
+          description: Password; final complexity policy is defined separately.
     AuthTokenResponse:
       type: object
       additionalProperties: false
@@ -687,19 +685,19 @@ components:
         accessToken:
           type: string
           minLength: 1
-          description: JWT для запросов к API. Refresh передается только через Set-Cookie.
+          description: JWT for API requests. Refresh token is sent only via Set-Cookie.
         tokenType:
           type: string
           enum: [Bearer]
         accessExpiresAt:
           type: string
           format: date-time
-          description: min(время выдачи + 15 минут, sessionExpiresAt); соответствует exp JWT.
+          description: min(issuedAt + 15 minutes, sessionExpiresAt); matches the JWT exp claim.
           example: '2026-11-02T09:15:00Z'
         sessionExpiresAt:
           type: string
           format: date-time
-          description: 'Время истечения сессии: при создании now + 7 дней (604800 секунд), при ротации продлевается до min(now + 7 дней, время создания + 28 дней).'
+          description: 'Session expiration time: now + 7 days (604800 seconds) on creation, extended to min(now + 7 days, createdAt + 28 days) on rotation.'
           example: '2026-11-09T09:00:00Z'
     CreateTaskRequest:
       type: object
@@ -712,31 +710,31 @@ components:
           type: string
           minLength: 1
           pattern: \S
-          description: Необязательное название заявки; строка из одних пробелов не допускается.
+          description: Optional task title; whitespace-only strings are not allowed.
         description:
           type: string
           minLength: 1
-          description: Описание необходимой помощи; строка из одних пробелов не допускается.
-          example: Нужна помощь с перевозкой вещей
+          description: Description of the help needed; whitespace-only strings are not allowed.
+          example: Need help moving belongings
           maxLength: 1000
           pattern: \S
         location:
           type: string
           minLength: 1
-          description: Место оказания помощи; строка из одних пробелов не допускается.
-          example: Москва, район Сокол
+          description: Location where help is needed; whitespace-only strings are not allowed.
+          example: Moscow, Sokol district
           pattern: \S
         volunteersNeeded:
           type: integer
           minimum: 1
-          description: Требуемое количество волонтеров. Если не передано, количество не указано.
+          description: Number of volunteers needed. If omitted, the count is unspecified.
         offer:
           type: string
-          description: Что автор может предложить взамен.
+          description: What the author can offer in return.
         files:
           type: array
           minItems: 1
-          description: Фотографии и видео. Тип и допустимый размер проверяются сервером.
+          description: Photos and videos. Type and size limits are validated by the server.
           items:
             type: string
             format: binary
@@ -744,8 +742,7 @@ components:
         searchDeadline:
           type: string
           format: date-time
-          description: Необязательный срок поиска с часовым поясом. Должен быть в будущем. Без поля поиск
-            бессрочный; срок применяется только в open.
+          description: Optional search deadline with timezone. Must be in the future. If omitted, the search has no deadline; the deadline applies only in open status.
     UpdateTaskRequest:
       type: object
       additionalProperties: false
@@ -755,29 +752,29 @@ components:
           type: string
           minLength: 1
           pattern: \S
-          description: Необязательное название заявки; строка из одних пробелов не допускается.
+          description: Optional task title; whitespace-only strings are not allowed.
         description:
           type: string
           minLength: 1
-          description: Новое описание; строка из одних пробелов не допускается.
+          description: New description; whitespace-only strings are not allowed.
           maxLength: 1000
           pattern: \S
         location:
           type: string
           minLength: 1
-          description: Новое место помощи; строка из одних пробелов не допускается.
+          description: New location; whitespace-only strings are not allowed.
           pattern: \S
         volunteersNeeded:
           type: integer
           minimum: 1
-          description: Новое количество волонтеров; меньше числа одобренных участников — 409.
+          description: New number of volunteers; less than the number of approved participants returns 409.
         offer:
           type: string
-          description: Новое предложение взамен; пустая строка очищает значение.
+          description: New offer in return; an empty string clears the value.
         files:
           type: array
           minItems: 1
-          description: Новые фотографии и видео, добавляемые к существующим.
+          description: New photos and videos to add to existing ones.
           items:
             type: string
             format: binary
@@ -786,7 +783,7 @@ components:
           type: array
           minItems: 1
           uniqueItems: true
-          description: Идентификаторы удаляемых вложений этой заявки; неизвестный id — 400.
+          description: IDs of attachments to remove from this task; an unknown id returns 400.
           items:
             type: string
             minLength: 1
@@ -794,13 +791,13 @@ components:
     TaskStatus:
       type: string
       description: |-
-        open — поиск волонтеров, в том числе с уже одобренными участниками;
-        in_progress — выполнение; closed — закрыта без выполнения; completed — выполнена автором.
-        В open достижение требуемого числа одобренных участников запускает выполнение автоматически.
-        При неопределенном количестве старт только вручную, минимум с одним участником.
-        Возврат к поиску — по решению автора для добора или при отказе последнего участника.
-        В open истечение searchDeadline автоматически закрывает заявку; в in_progress срок не действует.
-        closed можно открыть заново; completed — конечное состояние.
+        open — looking for volunteers, including when some participants are already approved;
+        in_progress — in progress; closed — closed without completion; completed — marked completed by the author.
+        In open status, reaching the required number of approved participants starts execution automatically.
+        When the count is unspecified, execution can only be started manually with at least one participant.
+        Returning to search happens by author decision to recruit more volunteers or when the last participant opts out.
+        In open status, expiring searchDeadline automatically closes the task; in in_progress the deadline does not apply.
+        closed can be reopened; completed is a terminal state.
       enum:
         - open
         - in_progress
@@ -825,14 +822,14 @@ components:
           type: string
           minLength: 1
           pattern: \S
-          description: Необязательное название заявки; строка из одних пробелов не допускается.
+          description: Optional task title; whitespace-only strings are not allowed.
         id:
           type: string
           example: task-42
         authorId:
           type: string
           format: uuid
-          description: Идентификатор автора.
+          description: Author identifier.
         description:
           type: string
           maxLength: 1000
@@ -841,10 +838,10 @@ components:
         volunteersNeeded:
           type: integer
           minimum: 1
-          description: Отсутствует, если количество не указано.
+          description: Omitted if the count is not specified.
         offer:
           type: string
-          description: Отсутствует, если предложение не указано или очищено.
+          description: Omitted if no offer is specified or if it was cleared.
         status:
           $ref: '#/components/schemas/TaskStatus'
         files:
@@ -861,32 +858,28 @@ components:
         assigneeIds:
           type: array
           uniqueItems: true
-          description: ID одобренных участников; сохраняются при доборе и завершении, удаляются при отказе.
-            При закрытии список очищается, история остается в откликах.
+          description: IDs of approved participants; preserved on reopening for recruitment and on completion, removed on opt-out. Cleared on close, while history remains in responses.
           items:
             type: string
             format: uuid
         acceptingResponses:
           type: boolean
-          description: 'Вычисляется сервером: статус open, срок поиска не истек и есть места. Если volunteersNeeded
-            не указан, количественного ограничения нет. В in_progress, closed и completed набор закрыт.'
+          description: 'Computed by the server: status is open, search deadline has not expired, and spots are available. If volunteersNeeded is not specified, there is no limit. Recruitment is closed in in_progress, closed, and completed.'
         searchDeadline:
           type: string
           format: date-time
           nullable: true
-          description: Текущий срок поиска; null — бессрочно. Проверяется только в open. При ручном возврате
-            в open устанавливается заново.
+          description: Current search deadline; null means no deadline. Checked only in open status. Reset when manually returning to open.
         closeReason:
           type: string
           enum:
             - author_closed
             - search_expired
-          description: Причина текущего closed; отсутствует после повторного открытия.
+          description: Reason for the current closed state; omitted after reopening.
         closeComment:
           type: string
           maxLength: 1000
-          description: Публичное пояснение автора при закрытии, если передано. Очищается при повторном
-            открытии.
+          description: Author's public explanation for closing, if provided. Cleared upon reopening.
     Attachment:
       type: object
       required:
@@ -899,10 +892,10 @@ components:
         url:
           type: string
           format: uri
-          description: Адрес для получения файла.
+          description: URL for retrieving the file.
         mediaType:
           type: string
-          description: Фактический MIME-тип фотографии или видео.
+          description: Actual MIME type of the photo or video.
           example: image/jpeg
     TaskResponse:
       type: object
@@ -932,8 +925,7 @@ components:
         decisionReason:
           type: string
           maxLength: 1000
-          description: Пояснение отклонения или отмены. При закрытии сервер указывает причину закрытия
-            заявки.
+          description: Explanation for rejection or cancellation. On task close, the server sets the task close reason.
     Error:
       type: object
       required:
@@ -942,12 +934,12 @@ components:
       properties:
         code:
           type: string
-          description: Машиночитаемый код ошибки.
+          description: Machine-readable error code.
           example: VALIDATION_ERROR
         message:
           type: string
-          description: Пояснение ошибки.
-          example: Не указано место оказания помощи
+          description: Error explanation.
+          example: Help location is required
     ResponseStatus:
       type: string
       enum:
@@ -956,9 +948,7 @@ components:
         - rejected
         - withdrawn
         - cancelled
-      description: pending — ожидает решения; approved — участник одобрен; rejected — отклонен; withdrawn
-        — волонтер отозвал отклик или отказался; cancelled — участие или ожидающий отклик отменены закрытием
-        заявки. История сохраняется.
+      description: pending — awaiting decision; approved — participant approved; rejected — rejected; withdrawn — volunteer withdrew response or opted out; cancelled — participation or pending response cancelled by task closure. History is preserved.
     TaskResponsePage:
       type: object
       required:
@@ -974,7 +964,7 @@ components:
         total:
           type: integer
           minimum: 0
-          description: Общее число откликов с учетом фильтров.
+          description: Total number of responses matching the filters.
         limit:
           type: integer
           minimum: 1
@@ -998,7 +988,7 @@ components:
           minLength: 1
           maxLength: 1000
           pattern: \S
-          description: Необязательная причина только для rejected; при approved передача reason — 400.
+          description: Optional reason for rejected only; passing reason with approved returns 400.
     ChangeTaskStatusRequest:
       type: object
       additionalProperties: false
@@ -1016,14 +1006,13 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: 'Обязателен только при переходе в open: будущая дата с часовым поясом либо null
-            для бессрочного поиска.'
+          description: 'Required only when transitioning to open: a future date with timezone, or null for an open-ended search.'
         reason:
           type: string
           minLength: 1
           maxLength: 1000
           pattern: \S
-          description: Необязательная публичная причина закрытия; только для closed.
+          description: Optional public close reason; only allowed for closed.
       oneOf:
         - properties:
             status:
@@ -1054,7 +1043,7 @@ components:
                   - searchDeadline
   responses:
     AuthTokens:
-      description: Сессия авторизована; access в JSON, новый refresh в HttpOnly cookie.
+      description: Session authorized; access token in JSON, new refresh token in HttpOnly cookie.
       headers:
         Set-Cookie:
           $ref: '#/components/headers/RefreshCookie'
@@ -1066,30 +1055,30 @@ components:
             $ref: '#/components/schemas/AuthTokenResponse'
     AuthUnauthorized:
       description: |-
-        Неверные учетные данные (INVALID_CREDENTIALS) либо отсутствующий,
-        истекший, отозванный или уже использованный refresh (INVALID_REFRESH_TOKEN).
-        Access Bearer не требуется для этих операций.
+        Invalid credentials (INVALID_CREDENTIALS) or missing,
+        expired, revoked, or already rotated refresh token (INVALID_REFRESH_TOKEN).
+        Access Bearer token is not required for these operations.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     AuthOriginRejected:
-      description: Origin запроса не разрешен (ORIGIN_NOT_ALLOWED).
+      description: Request Origin is not allowed (ORIGIN_NOT_ALLOWED).
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     BadRequest:
-      description: Некорректные параметры или тело запроса.
+      description: Invalid parameters or request body.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: Токен авторизации отсутствует или недействителен.
+      description: Authorization token is missing or invalid.
       headers:
         WWW-Authenticate:
-          description: Схема аутентификации, необходимая для доступа.
+          description: Authentication scheme required for access.
           schema:
             type: string
             example: Bearer
@@ -1098,31 +1087,31 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Forbidden:
-      description: Пользователь авторизован, но не имеет права выполнить операцию.
+      description: User is authenticated but does not have permission to perform this operation.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     NotFound:
-      description: Заявка или отклик не найдены, либо отклик не принадлежит указанной заявке.
+      description: Task or response not found, or response does not belong to the specified task.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Conflict:
-      description: Операция конфликтует с текущим состоянием заявки или отклика.
+      description: Operation conflicts with the current state of the task or response.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     PayloadTooLarge:
-      description: Превышен допустимый размер загружаемых данных.
+      description: Uploaded payload exceeds the allowed size limit.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     UnsupportedMediaType:
-      description: Неподдерживаемый Content-Type запроса или формат вложенного файла.
+      description: Unsupported request Content-Type or attached file format.
       content:
         application/json:
           schema:
