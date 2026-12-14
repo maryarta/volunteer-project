@@ -34,8 +34,6 @@ public class OutboxPublisher {
                 clock.instant(),
                 PageRequest.of(0, 100));
 
-        // Отправляем вне транзакции БД.
-        // После подтверждения Kafka отмечаем запись published отдельной транзакцией.
         for (Outbox message: messages){
             int updated = outboxRepository.incrementAttemptCount(message.getId());
             if (updated == 0){
@@ -51,18 +49,10 @@ public class OutboxPublisher {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
-            } catch (ExecutionException | TimeoutException e) {
+            } catch (ExecutionException | TimeoutException | RuntimeException e) {
                 outboxRepository.recordFailure(
                         message.getId(), e.toString(),
                         clock.instant().plusSeconds(10));
-                continue;
-            } catch (RuntimeException e) {
-                // send() может выбросить ошибку ещё до возврата future.
-                outboxRepository.recordFailure(
-                        message.getId(),
-                        e.toString(),
-                        clock.instant().plusSeconds(10)
-                );
                 continue;
             }
             outboxRepository.markPublished(message.getId(), clock.instant());
