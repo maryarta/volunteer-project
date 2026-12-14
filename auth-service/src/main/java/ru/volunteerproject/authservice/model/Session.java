@@ -48,26 +48,13 @@ public class Session {
             Instant createdAt,
             Instant expiresAt
     ) {
-        this(null, userId, refreshTokenHash, createdAt, expiresAt);
-    }
-
-    public Session(
-            UUID id,
-            UUID userId,
-            String refreshTokenHash,
-            Instant createdAt,
-            Instant expiresAt
-    ) {
-        this.id = id;
         this.userId = userId;
         this.refreshTokenHash = refreshTokenHash;
         this.createdAt = createdAt;
         this.updatedAt = createdAt;
         this.refreshedAt = createdAt;
         this.expiresAt = expiresAt;
-        this.revokedAt = null;
     }
-
 
     public void revoke(Instant revokedAt) {
         this.revokedAt = revokedAt;
