@@ -2,7 +2,11 @@ package ru.volunteerproject.authservice.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -22,14 +26,24 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 class AuthOriginFilterTest {
 
+    private static final String ALLOWED_ORIGIN = "http://localhost:8080";
+
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    private AuthOriginFilter filter;
+    private MockHttpServletResponse response;
+    private FilterChain filterChain;
+
+    @BeforeEach
+    void setUp() {
+        filter = new AuthOriginFilter(new AuthOriginProperties(List.of(ALLOWED_ORIGIN)), objectMapper);
+        response = new MockHttpServletResponse();
+        filterChain = mock(FilterChain.class);
+    }
 
     @Test
     void skipsNonAuthPathsWithoutCheckingOrigin() throws Exception {
-        AuthOriginFilter filter = createFilter(List.of("http://localhost:8080"));
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/actuator/health");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        FilterChain filterChain = mock(FilterChain.class);
 
         filter.doFilter(request, response, filterChain);
 
@@ -39,44 +53,27 @@ class AuthOriginFilterTest {
 
     @Test
     void allowsConfiguredOrigin() throws Exception {
-        AuthOriginFilter filter = createFilter(List.of("http://localhost:8080"));
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/login");
-        request.addHeader(HttpHeaders.ORIGIN, "http://localhost:8080");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        FilterChain filterChain = mock(FilterChain.class);
+        MockHttpServletRequest request = postAuth("/api/v1/auth/login", ALLOWED_ORIGIN);
 
         filter.doFilter(request, response, filterChain);
 
         verify(filterChain).doFilter(request, response);
     }
 
-    @Test
-    void allowsOriginAfterTrimAndTrailingSlashNormalization() throws Exception {
-        AuthOriginFilter filter = createFilter(List.of("  http://localhost:8080/ ", "https://app.example.com"));
+    @ParameterizedTest
+    @ValueSource(strings = {"  http://localhost:8080  ", "https://app.example.com/"})
+    void allowsOriginAfterTrimAndTrailingSlashNormalization(String requestOrigin) throws Exception {
+        AuthOriginFilter customFilter = new AuthOriginFilter(new AuthOriginProperties(List.of("  http://localhost:8080/ ", "https://app.example.com")), objectMapper);
+        MockHttpServletRequest request = postAuth("/api/v1/auth/login", requestOrigin);
 
-        MockHttpServletRequest requestWithoutSlash = new MockHttpServletRequest("POST", "/api/v1/auth/login");
-        requestWithoutSlash.addHeader(HttpHeaders.ORIGIN, "  http://localhost:8080  ");
-        MockHttpServletResponse response1 = new MockHttpServletResponse();
-        FilterChain chain1 = mock(FilterChain.class);
+        customFilter.doFilter(request, response, filterChain);
 
-        filter.doFilter(requestWithoutSlash, response1, chain1);
-        verify(chain1).doFilter(requestWithoutSlash, response1);
-
-        MockHttpServletRequest requestWithSlash = new MockHttpServletRequest("POST", "/api/v1/auth/refresh");
-        requestWithSlash.addHeader(HttpHeaders.ORIGIN, "https://app.example.com/");
-        MockHttpServletResponse response2 = new MockHttpServletResponse();
-        FilterChain chain2 = mock(FilterChain.class);
-
-        filter.doFilter(requestWithSlash, response2, chain2);
-        verify(chain2).doFilter(requestWithSlash, response2);
+        verify(filterChain).doFilter(request, response);
     }
 
     @Test
-    void rejectsMissingOriginWith403AndErrorBody() throws Exception {
-        AuthOriginFilter filter = createFilter(List.of("http://localhost:8080"));
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/login");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        FilterChain filterChain = mock(FilterChain.class);
+    void rejectsMissingOriginWith403JsonErrorAndGeneratedRequestId() throws Exception {
+        MockHttpServletRequest request = postAuth("/api/v1/auth/login", null);
 
         filter.doFilter(request, response, filterChain);
 
@@ -88,48 +85,28 @@ class AuthOriginFilterTest {
         String requestId = response.getHeader(RequestLoggingFilter.REQUEST_ID_HEADER);
         assertThat(requestId).isNotBlank();
         assertThat(UUID.fromString(requestId)).isNotNull();
-
         ErrorResponse body = objectMapper.readValue(response.getContentAsString(StandardCharsets.UTF_8), ErrorResponse.class);
-        assertThat(body).isEqualTo(new ErrorResponse("ORIGIN_NOT_ALLOWED", "Origin запроса не разрешен", requestId));
+        assertThat(body).isEqualTo(
+                new ErrorResponse("ORIGIN_NOT_ALLOWED", "Origin запроса не разрешен", requestId)
+        );
     }
 
-    @Test
-    void rejectsBlankOrigin() throws Exception {
-        AuthOriginFilter filter = createFilter(List.of("http://localhost:8080"));
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/login");
-        request.addHeader(HttpHeaders.ORIGIN, "   ");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        FilterChain filterChain = mock(FilterChain.class);
-
-        filter.doFilter(request, response, filterChain);
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   ", "https://evil.example"})
+    void rejectsInvalidOrDisallowedOrigin(String origin) throws Exception {
+        filter.doFilter(postAuth("/api/v1/auth/login", origin), response, filterChain);
 
         verifyNoInteractions(filterChain);
         assertThat(response.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
     }
 
-    @Test
-    void rejectsDisallowedOrigin() throws Exception {
-        AuthOriginFilter filter = createFilter(List.of("http://localhost:8080"));
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/logout");
-        request.addHeader(HttpHeaders.ORIGIN, "https://evil.example");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        FilterChain filterChain = mock(FilterChain.class);
+    @ParameterizedTest
+    @NullAndEmptySource
+    void rejectsOriginWhenNoAllowedOriginsConfigured(List<String> allowedOrigins) throws Exception {
+        AuthOriginFilter customFilter = new AuthOriginFilter(new AuthOriginProperties(allowedOrigins), objectMapper);
 
-        filter.doFilter(request, response, filterChain);
-
-        verifyNoInteractions(filterChain);
-        assertThat(response.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
-    }
-
-    @Test
-    void rejectsOriginWhenAllowedOriginsPropertyIsNull() throws Exception {
-        AuthOriginFilter filter = createFilter(null);
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/login");
-        request.addHeader(HttpHeaders.ORIGIN, "http://localhost:8080");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        FilterChain filterChain = mock(FilterChain.class);
-
-        filter.doFilter(request, response, filterChain);
+        customFilter.doFilter(postAuth("/api/v1/auth/login", ALLOWED_ORIGIN), response, filterChain);
 
         verifyNoInteractions(filterChain);
         assertThat(response.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
@@ -137,12 +114,9 @@ class AuthOriginFilterTest {
 
     @Test
     void prefersRequestIdFromRequestAttributeOverHeader() throws Exception {
-        AuthOriginFilter filter = createFilter(List.of("http://localhost:8080"));
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        MockHttpServletRequest request = postAuth("/api/v1/auth/login", null);
         request.setAttribute(RequestLoggingFilter.REQUEST_ID_ATTRIBUTE, "attr-req-id");
         request.addHeader(RequestLoggingFilter.REQUEST_ID_HEADER, "header-req-id");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        FilterChain filterChain = mock(FilterChain.class);
 
         filter.doFilter(request, response, filterChain);
 
@@ -152,13 +126,15 @@ class AuthOriginFilterTest {
         assertThat(body.requestId()).isEqualTo("attr-req-id");
     }
 
-    @Test
-    void fallsBackToRequestIdHeaderWhenAttributeIsAbsent() throws Exception {
-        AuthOriginFilter filter = createFilter(List.of("http://localhost:8080"));
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   "})
+    void fallsBackToRequestIdHeaderWhenAttributeIsMissingOrBlank(String attributeValue) throws Exception {
+        MockHttpServletRequest request = postAuth("/api/v1/auth/login", null);
+        if (attributeValue != null) {
+            request.setAttribute(RequestLoggingFilter.REQUEST_ID_ATTRIBUTE, attributeValue);
+        }
         request.addHeader(RequestLoggingFilter.REQUEST_ID_HEADER, "header-req-id");
-        MockHttpServletResponse response = new MockHttpServletResponse();
-        FilterChain filterChain = mock(FilterChain.class);
 
         filter.doFilter(request, response, filterChain);
 
@@ -168,7 +144,25 @@ class AuthOriginFilterTest {
         assertThat(body.requestId()).isEqualTo("header-req-id");
     }
 
-    private AuthOriginFilter createFilter(List<String> allowedOrigins) {
-        return new AuthOriginFilter(new AuthOriginProperties(allowedOrigins), objectMapper);
+    @Test
+    void generatesUuidWhenRequestIdHeaderIsBlank() throws Exception {
+        MockHttpServletRequest request = postAuth("/api/v1/auth/login", null);
+        request.addHeader(RequestLoggingFilter.REQUEST_ID_HEADER, "   ");
+
+        filter.doFilter(request, response, filterChain);
+
+        String requestId = response.getHeader(RequestLoggingFilter.REQUEST_ID_HEADER);
+        assertThat(requestId).isNotBlank();
+        assertThat(UUID.fromString(requestId)).isNotNull();
+        ErrorResponse body = objectMapper.readValue(response.getContentAsString(StandardCharsets.UTF_8), ErrorResponse.class);
+        assertThat(body.requestId()).isEqualTo(requestId);
+    }
+
+    private MockHttpServletRequest postAuth(String path, String origin) {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", path);
+        if (origin != null) {
+            request.addHeader(HttpHeaders.ORIGIN, origin);
+        }
+        return request;
     }
 }

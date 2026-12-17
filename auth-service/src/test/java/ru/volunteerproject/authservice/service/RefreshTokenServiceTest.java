@@ -1,11 +1,10 @@
 package ru.volunteerproject.authservice.service;
 
-
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-public class RefreshTokenServiceTest {
+class RefreshTokenServiceTest {
 
     private static final RefreshTokenService refreshTokenService = new RefreshTokenService();
 

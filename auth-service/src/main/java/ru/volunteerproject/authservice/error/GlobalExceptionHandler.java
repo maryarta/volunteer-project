@@ -28,16 +28,6 @@ public class GlobalExceptionHandler {
         this.refreshCookieService = refreshCookieService;
     }
 
-    @ExceptionHandler(UnauthorizedException.class)
-    ResponseEntity<ErrorResponse> handleUnauthorized(HttpServletRequest request) {
-        return errorResponse(
-                HttpStatus.UNAUTHORIZED,
-                "UNAUTHORIZED",
-                "Сессия недействительна",
-                requestId(request)
-        );
-    }
-
     @ExceptionHandler(InvalidRefreshTokenException.class)
     ResponseEntity<ErrorResponse> handleInvalidRefreshToken(HttpServletRequest request) {
         String requestId = requestId(request);

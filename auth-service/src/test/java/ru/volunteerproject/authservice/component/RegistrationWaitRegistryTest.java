@@ -31,6 +31,18 @@ class RegistrationWaitRegistryTest {
     }
 
     @Test
+    void allowsReRegisteringAfterPreviousFutureEnds() {
+        UUID userId = UUID.randomUUID();
+        CompletableFuture<IssuedTokens> first = registry.registerWait(userId);
+        first.cancel(false);
+
+        CompletableFuture<IssuedTokens> second = registry.registerWait(userId);
+
+        assertThat(second).isNotSameAs(first);
+        assertThat(registry.findWait(userId)).isSameAs(second);
+    }
+
+    @Test
     void registerWaitThrowsWhenAlreadyRegisteredForUser() {
         UUID userId = UUID.randomUUID();
         CompletableFuture<IssuedTokens> existing = registry.registerWait(userId);

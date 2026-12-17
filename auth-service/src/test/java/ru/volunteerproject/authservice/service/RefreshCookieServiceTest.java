@@ -1,91 +1,76 @@
 package ru.volunteerproject.authservice.service;
 
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.ResponseCookie;
 import ru.volunteerproject.authservice.config.RefreshCookieProperties;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class RefreshCookieServiceTest {
 
-    private RefreshCookieService refreshCookieService;
+    private static final Instant NOW = Instant.parse("2026-05-01T10:00:00Z");
+    private static final RefreshCookieProperties DEFAULT_PROPERTIES =
+            new RefreshCookieProperties("refreshToken", "/api/v1/auth", true, "Strict");
 
-    @BeforeEach
-    void setUp() {
-        RefreshCookieProperties properties = new RefreshCookieProperties(
-                "refreshToken",
-                "/api/v1/auth",
-                true,
-                "Strict"
+    private static Stream<RefreshCookieProperties> cookieProperties() {
+        return Stream.of(
+                DEFAULT_PROPERTIES,
+                new RefreshCookieProperties("customRefresh", "/auth", false, "Lax")
         );
-        refreshCookieService = new RefreshCookieService(properties);
     }
 
-    @Test
-    void buildRefreshCookieSetsAllAttributesAndMaxAge() {
-        Instant now = Instant.parse("2026-05-01T10:00:00Z");
-        Instant sessionExpiresAt = now.plus(Duration.ofDays(7));
+    @ParameterizedTest
+    @ValueSource(longs = {-30, 0})
+    void buildRefreshCookieClampsMaxAgeToZeroWhenSessionIsNotInFuture(long offsetSeconds) {
+        RefreshCookieService service = new RefreshCookieService(DEFAULT_PROPERTIES);
 
-        ResponseCookie cookie = refreshCookieService.buildRefreshCookie(
+        ResponseCookie cookie = service.buildRefreshCookie(
                 "raw-refresh-token",
-                now,
-                sessionExpiresAt
-        );
-
-        assertThat(cookie.getName()).isEqualTo("refreshToken");
-        assertThat(cookie.getValue()).isEqualTo("raw-refresh-token");
-        assertThat(cookie.isHttpOnly()).isTrue();
-        assertThat(cookie.isSecure()).isTrue();
-        assertThat(cookie.getSameSite()).isEqualTo("Strict");
-        assertThat(cookie.getPath()).isEqualTo("/api/v1/auth");
-        assertThat(cookie.getMaxAge()).isEqualTo(Duration.ofDays(7));
-    }
-
-    @Test
-    void buildRefreshCookieClampsMaxAgeToZeroWhenSessionExpiresInPast() {
-        Instant now = Instant.parse("2026-05-01T10:00:00Z");
-        Instant sessionExpiresAt = now.minusSeconds(30);
-
-        ResponseCookie cookie = refreshCookieService.buildRefreshCookie(
-                "raw-refresh-token",
-                now,
-                sessionExpiresAt
+                NOW,
+                NOW.plusSeconds(offsetSeconds)
         );
 
         assertThat(cookie.getMaxAge()).isEqualTo(Duration.ZERO);
     }
 
-    @Test
-    void buildRefreshCookieUsesConfiguredProperties() {
-        RefreshCookieService customService = new RefreshCookieService(
-                new RefreshCookieProperties("customRefresh", "/auth", false, "Lax")
+    @ParameterizedTest
+    @MethodSource("cookieProperties")
+    void buildRefreshCookieUsesConfiguredPropertiesAndMaxAge(RefreshCookieProperties properties) {
+        RefreshCookieService service = new RefreshCookieService(properties);
+
+        ResponseCookie cookie = service.buildRefreshCookie(
+                "raw-refresh-token",
+                NOW,
+                NOW.plus(Duration.ofDays(7))
         );
-        Instant now = Instant.parse("2026-05-01T10:00:00Z");
 
-        ResponseCookie cookie = customService.buildRefreshCookie("token", now, now.plusSeconds(60));
-
-        assertThat(cookie.getName()).isEqualTo("customRefresh");
-        assertThat(cookie.getPath()).isEqualTo("/auth");
-        assertThat(cookie.isSecure()).isFalse();
-        assertThat(cookie.getSameSite()).isEqualTo("Lax");
+        assertThat(cookie.getName()).isEqualTo(properties.name());
+        assertThat(cookie.getValue()).isEqualTo("raw-refresh-token");
         assertThat(cookie.isHttpOnly()).isTrue();
-        assertThat(cookie.getMaxAge()).isEqualTo(Duration.ofSeconds(60));
+        assertThat(cookie.isSecure()).isEqualTo(properties.secure());
+        assertThat(cookie.getSameSite()).isEqualTo(properties.sameSite());
+        assertThat(cookie.getPath()).isEqualTo(properties.path());
+        assertThat(cookie.getMaxAge()).isEqualTo(Duration.ofDays(7));
     }
 
-    @Test
-    void buildClearCookieSetsEmptyValueAndZeroMaxAgeWithMatchingAttributes() {
-        ResponseCookie cookie = refreshCookieService.buildClearCookie();
+    @ParameterizedTest
+    @MethodSource("cookieProperties")
+    void buildClearCookieUsesConfiguredPropertiesWithEmptyValueAndZeroMaxAge(RefreshCookieProperties properties) {
+        RefreshCookieService service = new RefreshCookieService(properties);
+        ResponseCookie cookie = service.buildClearCookie();
 
-        assertThat(cookie.getName()).isEqualTo("refreshToken");
+        assertThat(cookie.getName()).isEqualTo(properties.name());
         assertThat(cookie.getValue()).isEmpty();
         assertThat(cookie.isHttpOnly()).isTrue();
-        assertThat(cookie.isSecure()).isTrue();
-        assertThat(cookie.getSameSite()).isEqualTo("Strict");
-        assertThat(cookie.getPath()).isEqualTo("/api/v1/auth");
+        assertThat(cookie.isSecure()).isEqualTo(properties.secure());
+        assertThat(cookie.getSameSite()).isEqualTo(properties.sameSite());
+        assertThat(cookie.getPath()).isEqualTo(properties.path());
         assertThat(cookie.getMaxAge()).isEqualTo(Duration.ZERO);
     }
 }

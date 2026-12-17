@@ -86,4 +86,21 @@ class JwtServiceTest {
         assertThat(decoded.getExpiresAt()).isEqualTo(sessionExpiresAt);
     }
 
+    @Test
+    void issueAccessTokenGeneratesDistinctJtiForIdenticalInputs() {
+        // Every access token must carry a unique jti (UUID) even when issued for the same
+        // user, session, and timestamp so individual tokens remain distinguishable in logs/auditing.
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        Instant issuedAt = Instant.parse("2026-05-01T10:00:00Z");
+        Instant sessionExpiresAt = issuedAt.plus(Duration.ofDays(7));
+
+        Jwt first = jwtDecoder.decode(jwtService.issueAccessToken(userId, sessionId, sessionExpiresAt, issuedAt).getTokenValue());
+        Jwt second = jwtDecoder.decode(jwtService.issueAccessToken(userId, sessionId, sessionExpiresAt, issuedAt).getTokenValue());
+
+        assertThat(first.getId()).isNotBlank();
+        assertThat(second.getId()).isNotBlank();
+        assertThat(first.getId()).isNotEqualTo(second.getId());
+    }
+
 }

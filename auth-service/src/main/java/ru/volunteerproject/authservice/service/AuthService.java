@@ -79,12 +79,11 @@ public class AuthService {
     @Transactional
     public User createUser(String email, String password){
         Instant now = clock.instant();
-        String passwordHash = passwordEncoder.encode(password);
-
         String normalizedEmail = email.trim().toLowerCase(Locale.ROOT);
-        if (userRepository.existByEmail(normalizedEmail)) {
+        if (userRepository.existsByEmail(normalizedEmail)) {
             throw new EmailAlreadyExistsException();
         }
+        String passwordHash = passwordEncoder.encode(password);
         User user = userRepository.save(new User(normalizedEmail, passwordHash));
 
         UUID messageId = UUID.randomUUID();
