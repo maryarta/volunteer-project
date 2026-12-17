@@ -3,9 +3,14 @@ package ru.volunteerproject.authservice.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -22,21 +27,35 @@ import ru.volunteerproject.authservice.error.InvalidCredentialsException;
 import ru.volunteerproject.authservice.error.InvalidRefreshTokenException;
 import ru.volunteerproject.authservice.model.*;
 
+import java.io.UncheckedIOException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
-public class AuthServiceTest {
+class AuthServiceTest {
+
+    private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
+    private static final Instant ACCESS_EXPIRES_AT = NOW.plus(Duration.ofMinutes(15));
+    private static final String EMAIL = "example@example.com";
+    private static final String RAW_EMAIL = "  Example@Example.Com ";
+    private static final String PASSWORD = "password";
+    private static final String PASSWORD_HASH = "hashed-password";
+    private static final byte[] OLD_HASH = new byte[]{1, 2, 3};
+    private static final byte[] NEW_HASH = new byte[]{4, 5, 6};
+    private static final String OLD_HASH_STRING = Arrays.toString(OLD_HASH);
+    private static final String NEW_HASH_STRING = Arrays.toString(NEW_HASH);
+
     @Mock
     UserRepository userRepository;
     @Mock
@@ -52,12 +71,14 @@ public class AuthServiceTest {
     @Mock
     PasswordEncoder passwordEncoder;
 
-    private AuthService authService;
-
-    private final Clock clock = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     private final SessionProperties sessionProperties = new SessionProperties(Duration.ofDays(7));
-    private final KafkaProperties kafkaProperties = new KafkaProperties("profile-create-requests", "profile-created-replies", "auth-service", 0);
+    private final Instant sessionExpiresAt = NOW.plus(sessionProperties.ttl());
+    private final KafkaProperties kafkaProperties =
+            new KafkaProperties("profile-create-requests", "profile-created-replies", "auth-service", 2);
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    private AuthService authService;
 
     @BeforeEach
     void setUp() {
@@ -68,87 +89,326 @@ public class AuthServiceTest {
         );
     }
 
-    private User createUser(UUID id, String email, String passwordHash, String status) {
-        User user = new User(email, passwordHash);
+    @Nested
+    class CreateUser {
+
+        @Test
+        void savesNormalizedUserAndOutboxMessage() {
+            UUID expectedUserId = UUID.randomUUID();
+            when(passwordEncoder.encode(PASSWORD)).thenReturn(PASSWORD_HASH);
+            stubUserSave(expectedUserId);
+
+            User savedUser = authService.createUser(RAW_EMAIL, PASSWORD);
+
+            verify(userRepository).existsByEmail(EMAIL);
+            verify(userRepository).save(savedUser);
+            assertThat(savedUser.getId()).isEqualTo(expectedUserId);
+            assertThat(savedUser.getEmail()).isEqualTo(EMAIL);
+            assertThat(savedUser.getPasswordHash()).isEqualTo(PASSWORD_HASH);
+            assertThat(savedUser.getStatus()).isEqualTo("pending_profile");
+
+            verify(outboxRepository).save(assertArg(outbox -> {
+                assertThat(outbox.getId()).isNotNull();
+                assertThat(outbox.getUserId()).isEqualTo(expectedUserId);
+                assertThat(outbox.getTopic()).isEqualTo(kafkaProperties.createProfileTopic());
+                assertThat(outbox.getMessageType()).isEqualTo("CreateProfile");
+                assertThat(outbox.getStatus()).isEqualTo("pending");
+                assertThat(outbox.getCreatedAt()).isEqualTo(NOW);
+                assertThat(outbox.getNextAttemptAt()).isEqualTo(NOW);
+                assertThat(readCreateProfile(outbox.getPayload()))
+                        .isEqualTo(new CreateProfile(outbox.getId(), expectedUserId, kafkaProperties.replyPartition()));
+            }));
+        }
+
+        @Test
+        void throwsWhenEmailAlreadyExists() {
+            when(userRepository.existsByEmail(EMAIL)).thenReturn(true);
+
+            assertThatThrownBy(() -> authService.createUser(RAW_EMAIL, PASSWORD))
+                    .isInstanceOf(EmailAlreadyExistsException.class);
+
+            verify(userRepository, never()).save(any());
+            verifyNoInteractions(passwordEncoder, outboxRepository);
+        }
+
+        @Test
+        void throwsIllegalStateExceptionWhenPayloadSerializationFails() throws JsonProcessingException {
+            ObjectMapper failingMapper = mock(ObjectMapper.class);
+            JsonProcessingException serializationError = mock(JsonProcessingException.class);
+            when(failingMapper.writeValueAsString(any())).thenThrow(serializationError);
+
+            AuthService serviceWithFailingMapper = new AuthService(
+                    userRepository, sessionRepository, outboxRepository,
+                    registrationWaitRegistry, refreshTokenService, jwtService,
+                    clock, sessionProperties, failingMapper, passwordEncoder, kafkaProperties
+            );
+
+            when(passwordEncoder.encode(PASSWORD)).thenReturn(PASSWORD_HASH);
+            stubUserSave(UUID.randomUUID());
+
+            assertThatThrownBy(() -> serviceWithFailingMapper.createUser(EMAIL, PASSWORD))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasCause(serializationError);
+
+            verifyNoInteractions(outboxRepository);
+        }
+    }
+
+    @Nested
+    class StartRegistration {
+
+        @Test
+        void createsUserAndRegistersPendingWait() {
+            UUID userId = UUID.randomUUID();
+            CompletableFuture<IssuedTokens> expectedFuture = new CompletableFuture<>();
+
+            when(passwordEncoder.encode(PASSWORD)).thenReturn(PASSWORD_HASH);
+            stubUserSave(userId);
+            when(registrationWaitRegistry.registerWait(userId)).thenReturn(expectedFuture);
+
+            CompletableFuture<IssuedTokens> result = authService.startRegistration(RAW_EMAIL, PASSWORD);
+
+            assertThat(result).isSameAs(expectedFuture);
+            assertThat(result).isNotDone();
+            verify(userRepository).existsByEmail(EMAIL);
+            verify(userRepository).save(any(User.class));
+            verify(outboxRepository).save(any(Outbox.class));
+            verify(registrationWaitRegistry).registerWait(userId);
+        }
+
+        @Test
+        void doesNotRegisterWaitWhenEmailExists() {
+            when(userRepository.existsByEmail(EMAIL)).thenReturn(true);
+
+            assertThatThrownBy(() -> authService.startRegistration(RAW_EMAIL, PASSWORD))
+                    .isInstanceOf(EmailAlreadyExistsException.class);
+
+            verify(userRepository, never()).save(any());
+            verifyNoInteractions(passwordEncoder, outboxRepository, registrationWaitRegistry);
+        }
+    }
+
+    @Nested
+    class Login {
+
+        @Test
+        void createsSessionForActiveUser() {
+            UUID userId = UUID.randomUUID();
+            UUID sessionId = UUID.randomUUID();
+            User user = user(userId, "active");
+
+            when(userRepository.findByEmail(EMAIL)).thenReturn(user);
+            when(passwordEncoder.matches(PASSWORD, PASSWORD_HASH)).thenReturn(true);
+            when(refreshTokenService.generate()).thenReturn("refresh-token");
+            when(refreshTokenService.hash("refresh-token")).thenReturn(NEW_HASH);
+            stubSessionIssuance(sessionId, ACCESS_EXPIRES_AT);
+
+            IssuedTokens tokens = authService.login(RAW_EMAIL, PASSWORD);
+
+            assertThat(tokens).isEqualTo(new IssuedTokens(
+                    "access-jwt", ACCESS_EXPIRES_AT, "refresh-token", sessionExpiresAt, NOW
+            ));
+            verify(sessionRepository).save(assertArg(saved -> {
+                assertThat(saved.getUserId()).isEqualTo(userId);
+                assertThat(saved.getRefreshTokenHash()).isEqualTo(NEW_HASH_STRING);
+                assertThat(saved.getCreatedAt()).isEqualTo(NOW);
+                assertThat(saved.getExpiresAt()).isEqualTo(sessionExpiresAt);
+            }));
+            verify(jwtService).issueAccessToken(userId, sessionId, sessionExpiresAt, NOW);
+        }
+
+        @Test
+        void throwsInvalidCredentialsWhenUserNotFound() {
+            assertThatThrownBy(() -> authService.login(RAW_EMAIL, PASSWORD))
+                    .isInstanceOf(InvalidCredentialsException.class);
+
+            verify(userRepository).findByEmail(EMAIL);
+            verifyNoInteractions(passwordEncoder, sessionRepository, refreshTokenService, jwtService);
+        }
+
+        @Test
+        void throwsInvalidCredentialsWhenPasswordDoesNotMatch() {
+            User user = user(UUID.randomUUID(), "active");
+            when(userRepository.findByEmail(EMAIL)).thenReturn(user);
+            when(passwordEncoder.matches("wrong-password", PASSWORD_HASH)).thenReturn(false);
+
+            assertThatThrownBy(() -> authService.login(EMAIL, "wrong-password"))
+                    .isInstanceOf(InvalidCredentialsException.class);
+
+            verifyNoInteractions(sessionRepository, refreshTokenService, jwtService);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"pending_profile", "registration_failed"})
+        void throwsAccountNotActiveWhenAccountIsNotActive(String status) {
+            User user = user(UUID.randomUUID(), status);
+            when(userRepository.findByEmail(EMAIL)).thenReturn(user);
+            when(passwordEncoder.matches(PASSWORD, PASSWORD_HASH)).thenReturn(true);
+
+            assertThatThrownBy(() -> authService.login(EMAIL, PASSWORD))
+                    .isInstanceOf(AccountNotActiveException.class);
+
+            verifyNoInteractions(sessionRepository, refreshTokenService, jwtService);
+        }
+    }
+
+    @Nested
+    class RefreshJwt {
+
+        @Test
+        void rotatesTokenAndIssuesNewAccessToken() {
+            UUID userId = UUID.randomUUID();
+            UUID sessionId = UUID.randomUUID();
+            Session session = activeSession(userId, OLD_HASH_STRING);
+
+            stubSessionLookup("old-refresh-token", Optional.of(session));
+            when(refreshTokenService.generate()).thenReturn("new-refresh-token");
+            when(refreshTokenService.hash("new-refresh-token")).thenReturn(NEW_HASH);
+            stubSessionIssuance(sessionId, ACCESS_EXPIRES_AT);
+
+            IssuedTokens tokens = authService.refreshJwt("old-refresh-token");
+
+            assertThat(tokens).isEqualTo(new IssuedTokens(
+                    "access-jwt", ACCESS_EXPIRES_AT, "new-refresh-token", sessionExpiresAt, NOW
+            ));
+            assertThat(session.getRefreshTokenHash()).isEqualTo(NEW_HASH_STRING);
+            assertThat(session.getRefreshedAt()).isEqualTo(NOW);
+            assertThat(session.getUpdatedAt()).isEqualTo(NOW);
+            assertThat(session.getExpiresAt()).isEqualTo(sessionExpiresAt);
+            verify(sessionRepository).save(session);
+            verify(jwtService).issueAccessToken(userId, sessionId, sessionExpiresAt, NOW);
+        }
+
+        @Test
+        void propagatesCappedSessionExpirationWhenNearMaxLifetime() {
+            UUID userId = UUID.randomUUID();
+            UUID sessionId = UUID.randomUUID();
+            Instant createdAt = NOW.minus(Duration.ofDays(25));
+            Instant cappedExpiresAt = createdAt.plus(Duration.ofDays(28));
+            Session session = new Session(userId, OLD_HASH_STRING, createdAt, cappedExpiresAt);
+
+            stubSessionLookup("old-refresh-token", Optional.of(session));
+            when(refreshTokenService.generate()).thenReturn("new-refresh-token");
+            when(refreshTokenService.hash("new-refresh-token")).thenReturn(NEW_HASH);
+            stubSessionIssuance(sessionId, ACCESS_EXPIRES_AT);
+
+            IssuedTokens tokens = authService.refreshJwt("old-refresh-token");
+
+            assertThat(session.getExpiresAt()).isEqualTo(cappedExpiresAt);
+            assertThat(tokens.sessionExpiresAt()).isEqualTo(cappedExpiresAt);
+            verify(jwtService).issueAccessToken(userId, sessionId, cappedExpiresAt, NOW);
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {"   "})
+        void throwsWhenTokenIsNullOrBlank(String invalidToken) {
+            assertThatThrownBy(() -> authService.refreshJwt(invalidToken))
+                    .isInstanceOf(InvalidRefreshTokenException.class);
+
+            verifyNoInteractions(refreshTokenService, sessionRepository, jwtService);
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("ru.volunteerproject.authservice.service.AuthServiceTest#invalidSessions")
+        void throwsWhenSessionIsInvalid(String caseName, Optional<Session> session) {
+            stubSessionLookup("invalid-token", session);
+
+            assertThatThrownBy(() -> authService.refreshJwt("invalid-token"))
+                    .isInstanceOf(InvalidRefreshTokenException.class);
+
+            verify(sessionRepository, never()).save(any());
+            verifyNoInteractions(jwtService);
+        }
+    }
+
+    @Nested
+    class Logout {
+
+        @Test
+        void revokesActiveSessionAndPersistsIt() {
+            Session session = activeSession(UUID.randomUUID(), OLD_HASH_STRING);
+            stubSessionLookup("active-token", Optional.of(session));
+
+            authService.logout("active-token");
+
+            assertThat(session.getRevokedAt()).isEqualTo(NOW);
+            assertThat(session.getUpdatedAt()).isEqualTo(NOW);
+            verify(sessionRepository).save(session);
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {"   "})
+        void throwsWhenTokenIsNullOrBlank(String invalidToken) {
+            assertThatThrownBy(() -> authService.logout(invalidToken))
+                    .isInstanceOf(InvalidRefreshTokenException.class);
+
+            verifyNoInteractions(refreshTokenService, sessionRepository);
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("ru.volunteerproject.authservice.service.AuthServiceTest#invalidSessions")
+        void throwsWhenSessionIsInvalid(String caseName, Optional<Session> session) {
+            stubSessionLookup("invalid-token", session);
+
+            assertThatThrownBy(() -> authService.logout("invalid-token"))
+                    .isInstanceOf(InvalidRefreshTokenException.class);
+
+            verify(sessionRepository, never()).save(any());
+        }
+    }
+
+    @Nested
+    class Activation {
+
+        @Test
+        void activateUserActivatesUserInRepository() {
+            UUID userId = UUID.randomUUID();
+
+            authService.activateUser(userId);
+
+            verify(userRepository).activeUser(userId);
+        }
+
+        @Test
+        void createSessionForActiveUserActivatesUserAndIssuesTokens() {
+            UUID userId = UUID.randomUUID();
+            UUID sessionId = UUID.randomUUID();
+
+            when(refreshTokenService.generate()).thenReturn("generated-refresh-token");
+            when(refreshTokenService.hash("generated-refresh-token")).thenReturn(NEW_HASH);
+            stubSessionIssuance(sessionId, ACCESS_EXPIRES_AT);
+
+            IssuedTokens tokens = authService.createSessionForActiveUser(userId);
+
+            verify(userRepository).activeUser(userId);
+            verify(sessionRepository).save(assertArg(saved -> {
+                assertThat(saved.getUserId()).isEqualTo(userId);
+                assertThat(saved.getRefreshTokenHash()).isEqualTo(NEW_HASH_STRING);
+                assertThat(saved.getCreatedAt()).isEqualTo(NOW);
+                assertThat(saved.getExpiresAt()).isEqualTo(sessionExpiresAt);
+            }));
+            verify(jwtService).issueAccessToken(userId, sessionId, sessionExpiresAt, NOW);
+            assertThat(tokens).isEqualTo(new IssuedTokens(
+                    "access-jwt", ACCESS_EXPIRES_AT, "generated-refresh-token", sessionExpiresAt, NOW
+            ));
+        }
+    }
+
+    private User user(UUID id, String status) {
+        User user = new User(EMAIL, PASSWORD_HASH);
         user.setStatus(status);
         ReflectionTestUtils.setField(user, "id", id);
         return user;
     }
 
-    @Test
-    public void createUserSavesUserWithProperFields() throws JsonProcessingException {
-        when(passwordEncoder.encode("password")).thenReturn("hashed-password");
-        UUID expectedUserId = UUID.randomUUID();
+    private void stubUserSave(UUID id) {
         when(userRepository.save(any(User.class))).thenAnswer(inv -> {
             User u = inv.getArgument(0);
-            ReflectionTestUtils.setField(u, "id", expectedUserId);
+            ReflectionTestUtils.setField(u, "id", id);
             return u;
         });
-
-        authService.createUser(" Example@example.Com ", "password");
-
-        ArgumentCaptor<Outbox> outboxCaptor = ArgumentCaptor.forClass(Outbox.class);
-        verify(outboxRepository).save(outboxCaptor.capture());
-
-        verify(userRepository).save(assertArg(user -> {
-            assertThat(user.getEmail()).isEqualTo("example@example.com");
-            assertThat(user.getPasswordHash()).isEqualTo("hashed-password");
-            assertThat(user.getStatus()).isEqualTo("pending_profile");
-        }));
-
-        Outbox savedOutbox = outboxCaptor.getValue();
-        assertThat(savedOutbox.getTopic()).isEqualTo("profile-create-requests");
-        assertThat(savedOutbox.getMessageType()).isEqualTo("CreateProfile");
-
-        CreateProfile payload = objectMapper.readValue(savedOutbox.getPayload(), CreateProfile.class);
-        assertThat(payload.userId()).isEqualTo(expectedUserId);
-        assertThat(payload.messageId()).isEqualTo(savedOutbox.getId());
-        assertThat(payload.replyPartition()).isEqualTo(0);
-    }
-
-    @Test
-    public void createUserThrowsWhenEmailAlreadyExists(){
-        when(userRepository.existByEmail("example@example.com")).thenReturn(true);
-        assertThatThrownBy(() -> authService.createUser("example@example.com", "password"))
-                .isInstanceOf(EmailAlreadyExistsException.class);
-
-        verify(userRepository, never()).save(any());
-        verifyNoInteractions(outboxRepository);
-    }
-
-    @Test
-    void startRegistrationCreatesUserAndRegistersPendingWait() {
-        UUID userId = UUID.randomUUID();
-        CompletableFuture<IssuedTokens> expectedFuture = new CompletableFuture<>();
-
-        when(passwordEncoder.encode("password")).thenReturn("hashed-password");
-        when(userRepository.existByEmail("example@example.com")).thenReturn(false);
-        when(userRepository.save(any(User.class))).thenAnswer(invocation -> {
-            User u = invocation.getArgument(0);
-            ReflectionTestUtils.setField(u, "id", userId);
-            return u;
-        });
-        when(registrationWaitRegistry.registerWait(userId)).thenReturn(expectedFuture);
-
-        CompletableFuture<IssuedTokens> result =
-                authService.startRegistration("  Example@Example.com ", "password");
-
-        assertThat(result).isSameAs(expectedFuture);
-        assertThat(result).isNotDone();
-        verify(userRepository).save(any(User.class));
-        verify(outboxRepository).save(any(Outbox.class));
-        verify(registrationWaitRegistry).registerWait(userId);
-    }
-
-    @Test
-    void startRegistrationWhenEmailExistsDoesNotRegisterWait() {
-        when(passwordEncoder.encode("password")).thenReturn("hashed-password");
-        when(userRepository.existByEmail("example@example.com")).thenReturn(true);
-
-        assertThatThrownBy(() -> authService.startRegistration("example@example.com", "password"))
-                .isInstanceOf(EmailAlreadyExistsException.class);
-
-        verifyNoInteractions(outboxRepository, registrationWaitRegistry);
     }
 
     private void stubSessionIssuance(UUID sessionId, Instant accessExpiresAt) {
@@ -160,295 +420,56 @@ public class AuthServiceTest {
         Jwt jwt = Jwt.withTokenValue("access-jwt")
                 .header("alg", "HS256")
                 .claim("sub", "user")
-                .issuedAt(clock.instant())
+                .issuedAt(NOW)
                 .expiresAt(accessExpiresAt)
                 .build();
-        when(jwtService.issueAccessToken(any(), eq(sessionId), any(), eq(clock.instant())))
+        when(jwtService.issueAccessToken(any(), eq(sessionId), any(), eq(NOW)))
                 .thenReturn(jwt);
     }
 
-    @Test
-    void loginCreatesSessionForActiveUser() {
-        UUID userId = UUID.randomUUID();
-        User user = createUser(userId, "example@example.com", "hashed-password", "active");
-        when(userRepository.findByEmail("example@example.com")).thenReturn(user);
-        when(passwordEncoder.matches("password", "hashed-password")).thenReturn(true);
-        when(refreshTokenService.generate()).thenReturn("refresh-token");
-        stubSessionIssuance(UUID.randomUUID(), clock.instant().plus(Duration.ofMinutes(15)));
-
-        IssuedTokens tokens = authService.login("  Example@Example.com ", "password");
-
-        assertThat(tokens.accessToken()).isEqualTo("access-jwt");
-        assertThat(tokens.refreshToken()).isNotBlank();
-        assertThat(tokens.sessionExpiresAt()).isEqualTo(clock.instant().plus(sessionProperties.ttl()));
-        verify(sessionRepository).save(any(Session.class));
+    private void stubSessionLookup(String rawToken, Optional<Session> session) {
+        when(refreshTokenService.hash(rawToken)).thenReturn(OLD_HASH);
+        when(sessionRepository.findByRefreshTokenHash(OLD_HASH_STRING)).thenReturn(session);
     }
 
-    @Test
-    public void loginThrowsInvalidCredentialWhenUserNotFound() {
-        assertThatThrownBy(() -> authService.login("example@example.com", "password"))
-                .isInstanceOf(InvalidCredentialsException.class);
+    private CreateProfile readCreateProfile(String payload) {
+        try {
+            return objectMapper.readValue(payload, CreateProfile.class);
+        } catch (JsonProcessingException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
-    @Test
-    public void loginThrowsInvalidCredentialWhenPasswordDoesNotMatch(){
-        UUID userId = UUID.randomUUID();
-        User user = createUser(userId, "example@example.com", "hashed-password", "active");
-        when(userRepository.findByEmail("example@example.com")).thenReturn(user);
-        when(passwordEncoder.matches("wrong-password", "hashed-password")).thenReturn(false);
-
-        assertThatThrownBy(() -> authService.login("example@example.com", "wrong-password"))
-                .isInstanceOf(InvalidCredentialsException.class);
-    }
-
-    @Test
-    public void loginThrowsAccountNotActiveWhenAccountIsNotActive(){
-        UUID userId = UUID.randomUUID();
-        User user = createUser(userId, "example@example.com", "hashed-password", "pending_profile");
-        when(userRepository.findByEmail("example@example.com")).thenReturn(user);
-        when(passwordEncoder.matches("password", "hashed-password")).thenReturn(true);
-
-        assertThatThrownBy(() -> authService.login("example@example.com", "password"))
-                .isInstanceOf(AccountNotActiveException.class);
-    }
-
-    @Test
-    public void refreshJwtRotatesTokenAndIssuesNewAccessToken() {
-        Instant now = clock.instant();
-        UUID userId = UUID.randomUUID();
-        UUID sessionId = UUID.randomUUID();
-        Instant accessExpiresAt = now.plus(Duration.ofMinutes(15));
-
-        byte[] oldHash = new byte[]{1, 2, 3};
-        byte[] newHash = new byte[]{4, 5, 6};
-        String oldHashString = Arrays.toString(oldHash);
-        String newHashString = Arrays.toString(newHash);
-
-        Session session = new Session(
+    private static Session activeSession(UUID userId, String refreshTokenHash) {
+        return new Session(
                 userId,
-                oldHashString,
-                now.minus(Duration.ofDays(1)),
-                now.plus(Duration.ofDays(6))
+                refreshTokenHash,
+                NOW.minus(Duration.ofDays(1)),
+                NOW.plus(Duration.ofDays(6))
         );
-
-        when(refreshTokenService.hash("old-refresh-token")).thenReturn(oldHash);
-        when(sessionRepository.findByRefreshTokenHash(oldHashString)).thenReturn(Optional.of(session));
-        when(refreshTokenService.generate()).thenReturn("new-refresh-token");
-        when(refreshTokenService.hash("new-refresh-token")).thenReturn(newHash);
-
-        stubSessionIssuance(sessionId, accessExpiresAt);
-
-        IssuedTokens tokens = authService.refreshJwt("old-refresh-token");
-
-        Instant expectedSessionExpiresAt = now.plus(sessionProperties.ttl());
-        assertThat(tokens.accessToken()).isEqualTo("access-jwt");
-        assertThat(tokens.accessExpiresAt()).isEqualTo(accessExpiresAt);
-        assertThat(tokens.refreshToken()).isEqualTo("new-refresh-token");
-        assertThat(tokens.sessionExpiresAt()).isEqualTo(expectedSessionExpiresAt);
-        assertThat(tokens.issuedAt()).isEqualTo(now);
-
-        assertThat(session.getRefreshTokenHash()).isEqualTo(newHashString);
-        assertThat(session.getRefreshedAt()).isEqualTo(now);
-        assertThat(session.getExpiresAt()).isEqualTo(expectedSessionExpiresAt);
-
-        verify(sessionRepository).save(session);
-        verify(jwtService).issueAccessToken(userId, sessionId, expectedSessionExpiresAt, now);
     }
 
-    @Test
-    void refreshJwtThrowsWhenTokenIsNullOrBlank() {
-        assertThatThrownBy(() -> authService.refreshJwt(null))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-        assertThatThrownBy(() -> authService.refreshJwt("   "))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-
-        verifyNoInteractions(refreshTokenService, sessionRepository, jwtService);
-    }
-
-    @Test
-    void refreshJwtThrowsWhenSessionNotFound() {
-        byte[] hash = new byte[]{1, 2, 3};
-        when(refreshTokenService.hash("unknown-token")).thenReturn(hash);
-        when(sessionRepository.findByRefreshTokenHash(Arrays.toString(hash))).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> authService.refreshJwt("unknown-token"))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-
-        verify(sessionRepository, never()).save(any());
-        verifyNoInteractions(jwtService);
-    }
-
-    @Test
-    void refreshJwtThrowsWhenSessionIsExpired() {
-        Instant now = clock.instant();
-        byte[] hash = new byte[]{1, 2, 3};
-        String hashString = Arrays.toString(hash);
-        Session expiredSession = new Session(
+    private static Session expiredSession(String refreshTokenHash, Instant expiresAt) {
+        return new Session(
                 UUID.randomUUID(),
-                hashString,
-                now.minus(Duration.ofDays(7)),
-                now
+                refreshTokenHash,
+                NOW.minus(Duration.ofDays(7)),
+                expiresAt
         );
-
-        when(refreshTokenService.hash("expired-token")).thenReturn(hash);
-        when(sessionRepository.findByRefreshTokenHash(hashString)).thenReturn(Optional.of(expiredSession));
-
-        assertThatThrownBy(() -> authService.refreshJwt("expired-token"))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-
-        verify(sessionRepository, never()).save(any());
-        verifyNoInteractions(jwtService);
     }
 
-    @Test
-    void refreshJwtThrowsWhenSessionIsRevoked() {
-        Instant now = clock.instant();
-        byte[] hash = new byte[]{1, 2, 3};
-        String hashString = Arrays.toString(hash);
-        Session revokedSession = new Session(
-                UUID.randomUUID(),
-                hashString,
-                now.minus(Duration.ofDays(1)),
-                now.plus(Duration.ofDays(6))
+    private static Session revokedSession(String refreshTokenHash) {
+        Session session = activeSession(UUID.randomUUID(), refreshTokenHash);
+        session.revoke(NOW.minus(Duration.ofHours(1)));
+        return session;
+    }
+
+    static Stream<Arguments> invalidSessions() {
+        return Stream.of(
+                Arguments.of("session not found", Optional.empty()),
+                Arguments.of("session expired at boundary", Optional.of(expiredSession(OLD_HASH_STRING, NOW))),
+                Arguments.of("session expired in the past", Optional.of(expiredSession(OLD_HASH_STRING, NOW.minusSeconds(1)))),
+                Arguments.of("session revoked", Optional.of(revokedSession(OLD_HASH_STRING)))
         );
-        revokedSession.revoke(now.minus(Duration.ofHours(1)));
-
-        when(refreshTokenService.hash("revoked-token")).thenReturn(hash);
-        when(sessionRepository.findByRefreshTokenHash(hashString)).thenReturn(Optional.of(revokedSession));
-
-        assertThatThrownBy(() -> authService.refreshJwt("revoked-token"))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-
-        verify(sessionRepository, never()).save(any());
-        verifyNoInteractions(jwtService);
     }
-
-    @Test
-    void logoutThrowsWhenTokenIsNullOrBlank() {
-        assertThatThrownBy(() -> authService.logout(null))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-        assertThatThrownBy(() -> authService.logout("   "))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-
-        verifyNoInteractions(refreshTokenService, sessionRepository);
-    }
-
-    @Test
-    void logoutThrowsWhenSessionNotFound() {
-        byte[] hash = new byte[]{1, 2, 3};
-        when(refreshTokenService.hash("unknown-token")).thenReturn(hash);
-        when(sessionRepository.findByRefreshTokenHash(Arrays.toString(hash))).thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> authService.logout("unknown-token"))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-
-        verify(sessionRepository, never()).save(any());
-    }
-
-    @Test
-    void logoutThrowsWhenSessionIsExpired() {
-        Instant now = clock.instant();
-        byte[] hash = new byte[]{1, 2, 3};
-        String hashString = Arrays.toString(hash);
-        Session expiredSession = new Session(
-                UUID.randomUUID(),
-                hashString,
-                now.minus(Duration.ofDays(7)),
-                now.minusSeconds(1)
-        );
-
-        when(refreshTokenService.hash("expired-token")).thenReturn(hash);
-        when(sessionRepository.findByRefreshTokenHash(hashString)).thenReturn(Optional.of(expiredSession));
-
-        assertThatThrownBy(() -> authService.logout("expired-token"))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-
-        verify(sessionRepository, never()).save(any());
-    }
-
-    @Test
-    void logoutThrowsWhenSessionIsAlreadyRevoked() {
-        Instant now = clock.instant();
-        byte[] hash = new byte[]{1, 2, 3};
-        String hashString = Arrays.toString(hash);
-        Session revokedSession = new Session(
-                UUID.randomUUID(),
-                hashString,
-                now.minus(Duration.ofDays(1)),
-                now.plus(Duration.ofDays(6))
-        );
-        revokedSession.revoke(now.minus(Duration.ofMinutes(10)));
-
-        when(refreshTokenService.hash("revoked-token")).thenReturn(hash);
-        when(sessionRepository.findByRefreshTokenHash(hashString)).thenReturn(Optional.of(revokedSession));
-
-        assertThatThrownBy(() -> authService.logout("revoked-token"))
-                .isInstanceOf(InvalidRefreshTokenException.class);
-
-        verify(sessionRepository, never()).save(any());
-    }
-
-    @Test
-    void logoutRevokesActiveSessionAndPersistsIt() {
-        Instant now = clock.instant();
-        byte[] hash = new byte[]{1, 2, 3};
-        String hashString = Arrays.toString(hash);
-        Session session = new Session(
-                UUID.randomUUID(),
-                hashString,
-                now.minus(Duration.ofDays(1)),
-                now.plus(Duration.ofDays(6))
-        );
-
-        when(refreshTokenService.hash("active-token")).thenReturn(hash);
-        when(sessionRepository.findByRefreshTokenHash(hashString)).thenReturn(Optional.of(session));
-
-        authService.logout("active-token");
-
-        assertThat(session.getRevokedAt()).isEqualTo(now);
-        assertThat(session.getUpdatedAt()).isEqualTo(now);
-        verify(sessionRepository).save(session);
-    }
-
-    @Test
-    void activateUserActivatesUserInRepository() {
-        UUID userId = UUID.randomUUID();
-
-        authService.activateUser(userId);
-
-        verify(userRepository).activeUser(userId);
-    }
-
-    @Test
-    void createSessionForActiveUserActivatesUserAndIssuesTokens() {
-        Instant now = clock.instant();
-        UUID userId = UUID.randomUUID();
-        UUID sessionId = UUID.randomUUID();
-        Instant accessExpiresAt = now.plus(Duration.ofMinutes(15));
-        Instant expectedSessionExpiresAt = now.plus(sessionProperties.ttl());
-        byte[] refreshHash = new byte[]{7, 8, 9};
-
-        when(refreshTokenService.generate()).thenReturn("generated-refresh-token");
-        when(refreshTokenService.hash("generated-refresh-token")).thenReturn(refreshHash);
-        stubSessionIssuance(sessionId, accessExpiresAt);
-
-        IssuedTokens tokens = authService.createSessionForActiveUser(userId);
-
-        verify(userRepository).activeUser(userId);
-        verify(sessionRepository).save(assertArg(saved -> {
-            assertThat(saved.getUserId()).isEqualTo(userId);
-            assertThat(saved.getRefreshTokenHash()).isEqualTo(Arrays.toString(refreshHash));
-            assertThat(saved.getCreatedAt()).isEqualTo(now);
-            assertThat(saved.getExpiresAt()).isEqualTo(expectedSessionExpiresAt);
-        }));
-        verify(jwtService).issueAccessToken(userId, sessionId, expectedSessionExpiresAt, now);
-
-        assertThat(tokens.accessToken()).isEqualTo("access-jwt");
-        assertThat(tokens.accessExpiresAt()).isEqualTo(accessExpiresAt);
-        assertThat(tokens.refreshToken()).isEqualTo("generated-refresh-token");
-        assertThat(tokens.sessionExpiresAt()).isEqualTo(expectedSessionExpiresAt);
-        assertThat(tokens.issuedAt()).isEqualTo(now);
-    }
-
 }
-

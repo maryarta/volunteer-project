@@ -14,16 +14,25 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
-public class ProfileCreatedListenerTest {
+class ProfileCreatedListenerTest {
 
     @Mock
     AuthService authService;
 
     RegistrationWaitRegistry registrationWaitRegistry;
     ProfileCreatedListener profileCreatedListener;
+
+    private static final IssuedTokens ISSUED_TOKENS = new IssuedTokens(
+            "access-jwt",
+            Instant.parse("2026-01-01T00:15:00Z"),
+            "refresh-token",
+            Instant.parse("2026-01-08T00:00:00Z"),
+            Instant.parse("2026-01-01T00:00:00Z")
+    );
 
     @BeforeEach
     void setUp(){
@@ -35,19 +44,43 @@ public class ProfileCreatedListenerTest {
     void completesFutureAndCreatesSessionWhenWaiterIsActive(){
         UUID userId = UUID.randomUUID();
         CompletableFuture<IssuedTokens> wait = registrationWaitRegistry.registerWait(userId);
-        IssuedTokens expected = new IssuedTokens(
-                "access-jwt",
-                Instant.parse("2026-01-01T00:15:00Z"),
-                "refresh-token",
-                Instant.parse("2026-01-08T00:00:00Z"),
-                Instant.parse("2026-01-01T00:00:00Z")
-        );
-        when(authService.createSessionForActiveUser(userId)).thenReturn(expected);
+
+        when(authService.createSessionForActiveUser(userId)).thenReturn(ISSUED_TOKENS);
 
         profileCreatedListener.onProfileCreated(new ProfileCreated(UUID.randomUUID(), userId));
 
-        assertThat(wait).isCompletedWithValue(expected);
+        assertThat(wait).isCompletedWithValue(ISSUED_TOKENS);
         verify(authService).createSessionForActiveUser(userId);
+        verify(authService, never()).activateUser(any());
+    }
+
+    @Test
+    void duplicateEventActivatesUserWithoutCreatingSecondSession() {
+        UUID userId = UUID.randomUUID();
+        CompletableFuture<IssuedTokens> wait = registrationWaitRegistry.registerWait(userId);
+        when(authService.createSessionForActiveUser(userId)).thenReturn(ISSUED_TOKENS);
+
+        profileCreatedListener.onProfileCreated(new ProfileCreated(UUID.randomUUID(), userId));
+        profileCreatedListener.onProfileCreated(new ProfileCreated(UUID.randomUUID(), userId));
+
+        assertThat(wait).isCompletedWithValue(ISSUED_TOKENS);
+        verify(authService, times(1)).createSessionForActiveUser(userId);
+        verify(authService, times(1)).activateUser(userId);
+    }
+
+    @Test
+    void propagatesExceptionAndKeepsWaiterPendingWhenSessionCreationFails() {
+        UUID userId = UUID.randomUUID();
+        CompletableFuture<IssuedTokens> wait = registrationWaitRegistry.registerWait(userId);
+        when(authService.createSessionForActiveUser(userId)).thenThrow(new RuntimeException("db down"));
+
+        assertThatThrownBy(() ->
+                profileCreatedListener.onProfileCreated(new ProfileCreated(UUID.randomUUID(), userId)))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessage("db down");
+
+        assertThat(wait).isNotDone();
+        assertThat(registrationWaitRegistry.findWait(userId)).isSameAs(wait);
         verify(authService, never()).activateUser(any());
     }
 
