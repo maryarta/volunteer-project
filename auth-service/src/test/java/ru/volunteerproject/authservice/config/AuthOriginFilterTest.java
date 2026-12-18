@@ -5,6 +5,7 @@ import jakarta.servlet.FilterChain;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
@@ -61,9 +62,14 @@ class AuthOriginFilterTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"  http://localhost:8080  ", "https://app.example.com/"})
-    void allowsOriginAfterTrimAndTrailingSlashNormalization(String requestOrigin) throws Exception {
-        AuthOriginFilter customFilter = new AuthOriginFilter(new AuthOriginProperties(List.of("  http://localhost:8080/ ", "https://app.example.com")), objectMapper);
+    @CsvSource({
+            "'  http://localhost:8080/ ', '  http://localhost:8080  '",
+            "'https://app.example.com',   'https://app.example.com/'"
+    })
+    void allowsOriginAfterTrimAndTrailingSlashNormalization(String configuredOrigin, String requestOrigin) throws Exception {
+        AuthOriginFilter customFilter = new AuthOriginFilter(
+                new AuthOriginProperties(List.of(configuredOrigin)), objectMapper
+        );
         MockHttpServletRequest request = postAuth("/api/v1/auth/login", requestOrigin);
 
         customFilter.doFilter(request, response, filterChain);
@@ -71,9 +77,11 @@ class AuthOriginFilterTest {
         verify(filterChain).doFilter(request, response);
     }
 
-    @Test
-    void rejectsMissingOriginWith403JsonErrorAndGeneratedRequestId() throws Exception {
-        MockHttpServletRequest request = postAuth("/api/v1/auth/login", null);
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"   ", "https://evil.example"})
+    void rejectsInvalidOrDisallowedOriginWith403JsonErrorAndGeneratedRequestId(String origin) throws Exception {
+        MockHttpServletRequest request = postAuth("/api/v1/auth/login", origin);
 
         filter.doFilter(request, response, filterChain);
 
@@ -89,16 +97,6 @@ class AuthOriginFilterTest {
         assertThat(body).isEqualTo(
                 new ErrorResponse("ORIGIN_NOT_ALLOWED", "Origin запроса не разрешен", requestId)
         );
-    }
-
-    @ParameterizedTest
-    @NullAndEmptySource
-    @ValueSource(strings = {"   ", "https://evil.example"})
-    void rejectsInvalidOrDisallowedOrigin(String origin) throws Exception {
-        filter.doFilter(postAuth("/api/v1/auth/login", origin), response, filterChain);
-
-        verifyNoInteractions(filterChain);
-        assertThat(response.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
     }
 
     @ParameterizedTest

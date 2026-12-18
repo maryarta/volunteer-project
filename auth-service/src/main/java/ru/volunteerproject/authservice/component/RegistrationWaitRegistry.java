@@ -30,8 +30,4 @@ public class RegistrationWaitRegistry {
     public CompletableFuture<IssuedTokens> findWait(UUID userId) {
         return pending.get(userId);
     }
-
-    public void remove(UUID userId, CompletableFuture<IssuedTokens> future) {
-        pending.remove(userId, future);
-    }
 }

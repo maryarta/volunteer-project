@@ -13,9 +13,12 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import ru.volunteerproject.authservice.component.RegistrationWaitRegistry;
 import ru.volunteerproject.authservice.config.KafkaProperties;
 import ru.volunteerproject.authservice.config.SessionProperties;
@@ -101,7 +104,7 @@ class AuthServiceTest {
             User savedUser = authService.createUser(RAW_EMAIL, PASSWORD);
 
             verify(userRepository).existsByEmail(EMAIL);
-            verify(userRepository).save(savedUser);
+            verify(userRepository).saveAndFlush(savedUser);
             assertThat(savedUser.getId()).isEqualTo(expectedUserId);
             assertThat(savedUser.getEmail()).isEqualTo(EMAIL);
             assertThat(savedUser.getPasswordHash()).isEqualTo(PASSWORD_HASH);
@@ -127,8 +130,20 @@ class AuthServiceTest {
             assertThatThrownBy(() -> authService.createUser(RAW_EMAIL, PASSWORD))
                     .isInstanceOf(EmailAlreadyExistsException.class);
 
-            verify(userRepository, never()).save(any());
+            verify(userRepository, never()).saveAndFlush(any());
             verifyNoInteractions(passwordEncoder, outboxRepository);
+        }
+
+        @Test
+        void throwsEmailAlreadyExistsWhenSaveAndFlushViolatesUniqueConstraint() {
+            when(passwordEncoder.encode(PASSWORD)).thenReturn(PASSWORD_HASH);
+            when(userRepository.saveAndFlush(any(User.class)))
+                    .thenThrow(new DataIntegrityViolationException("duplicate key"));
+
+            assertThatThrownBy(() -> authService.createUser(RAW_EMAIL, PASSWORD))
+                    .isInstanceOf(EmailAlreadyExistsException.class);
+
+            verifyNoInteractions(outboxRepository);
         }
 
         @Test
@@ -171,7 +186,7 @@ class AuthServiceTest {
             assertThat(result).isSameAs(expectedFuture);
             assertThat(result).isNotDone();
             verify(userRepository).existsByEmail(EMAIL);
-            verify(userRepository).save(any(User.class));
+            verify(userRepository).saveAndFlush(any(User.class));
             verify(outboxRepository).save(any(Outbox.class));
             verify(registrationWaitRegistry).registerWait(userId);
         }
@@ -183,8 +198,52 @@ class AuthServiceTest {
             assertThatThrownBy(() -> authService.startRegistration(RAW_EMAIL, PASSWORD))
                     .isInstanceOf(EmailAlreadyExistsException.class);
 
-            verify(userRepository, never()).save(any());
+            verify(userRepository, never()).saveAndFlush(any());
             verifyNoInteractions(passwordEncoder, outboxRepository, registrationWaitRegistry);
+        }
+
+        @Test
+        void cancelsRegisteredWaitWhenTransactionRollsBack() {
+            UUID userId = UUID.randomUUID();
+            CompletableFuture<IssuedTokens> expectedFuture = new CompletableFuture<>();
+
+            when(passwordEncoder.encode(PASSWORD)).thenReturn(PASSWORD_HASH);
+            stubUserSave(userId);
+            when(registrationWaitRegistry.registerWait(userId)).thenReturn(expectedFuture);
+
+            TransactionSynchronizationManager.initSynchronization();
+            try {
+                CompletableFuture<IssuedTokens> result = authService.startRegistration(RAW_EMAIL, PASSWORD);
+                for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                    sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+                }
+
+                assertThat(result).isCancelled();
+            } finally {
+                TransactionSynchronizationManager.clearSynchronization();
+            }
+        }
+
+        @Test
+        void keepsRegisteredWaitPendingWhenTransactionCommits() {
+            UUID userId = UUID.randomUUID();
+            CompletableFuture<IssuedTokens> expectedFuture = new CompletableFuture<>();
+
+            when(passwordEncoder.encode(PASSWORD)).thenReturn(PASSWORD_HASH);
+            stubUserSave(userId);
+            when(registrationWaitRegistry.registerWait(userId)).thenReturn(expectedFuture);
+
+            TransactionSynchronizationManager.initSynchronization();
+            try {
+                CompletableFuture<IssuedTokens> result = authService.startRegistration(RAW_EMAIL, PASSWORD);
+                for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+                    sync.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+                }
+
+                assertThat(result).isNotDone();
+            } finally {
+                TransactionSynchronizationManager.clearSynchronization();
+            }
         }
     }
 
@@ -376,11 +435,12 @@ class AuthServiceTest {
             UUID userId = UUID.randomUUID();
             UUID sessionId = UUID.randomUUID();
 
+            when(userRepository.activeUser(userId)).thenReturn(1);
             when(refreshTokenService.generate()).thenReturn("generated-refresh-token");
             when(refreshTokenService.hash("generated-refresh-token")).thenReturn(NEW_HASH);
             stubSessionIssuance(sessionId, ACCESS_EXPIRES_AT);
 
-            IssuedTokens tokens = authService.createSessionForActiveUser(userId);
+            Optional<IssuedTokens> tokens = authService.createSessionForActiveUser(userId);
 
             verify(userRepository).activeUser(userId);
             verify(sessionRepository).save(assertArg(saved -> {
@@ -390,9 +450,20 @@ class AuthServiceTest {
                 assertThat(saved.getExpiresAt()).isEqualTo(sessionExpiresAt);
             }));
             verify(jwtService).issueAccessToken(userId, sessionId, sessionExpiresAt, NOW);
-            assertThat(tokens).isEqualTo(new IssuedTokens(
+            assertThat(tokens).contains(new IssuedTokens(
                     "access-jwt", ACCESS_EXPIRES_AT, "generated-refresh-token", sessionExpiresAt, NOW
             ));
+        }
+
+        @Test
+        void createSessionForActiveUserReturnsEmptyWhenUserNotFound() {
+            UUID userId = UUID.randomUUID();
+            when(userRepository.activeUser(userId)).thenReturn(0);
+
+            Optional<IssuedTokens> tokens = authService.createSessionForActiveUser(userId);
+
+            assertThat(tokens).isEmpty();
+            verifyNoInteractions(sessionRepository, refreshTokenService, jwtService);
         }
     }
 
@@ -404,7 +475,7 @@ class AuthServiceTest {
     }
 
     private void stubUserSave(UUID id) {
-        when(userRepository.save(any(User.class))).thenAnswer(inv -> {
+        when(userRepository.saveAndFlush(any(User.class))).thenAnswer(inv -> {
             User u = inv.getArgument(0);
             ReflectionTestUtils.setField(u, "id", id);
             return u;
@@ -429,7 +500,7 @@ class AuthServiceTest {
 
     private void stubSessionLookup(String rawToken, Optional<Session> session) {
         when(refreshTokenService.hash(rawToken)).thenReturn(OLD_HASH);
-        when(sessionRepository.findByRefreshTokenHash(OLD_HASH_STRING)).thenReturn(session);
+        when(sessionRepository.findForUpdateByRefreshTokenHash(OLD_HASH_STRING)).thenReturn(session);
     }
 
     private CreateProfile readCreateProfile(String payload) {

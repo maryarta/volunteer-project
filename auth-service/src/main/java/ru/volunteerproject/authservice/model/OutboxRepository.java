@@ -1,6 +1,5 @@
 package ru.volunteerproject.authservice.model;
 
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -15,28 +14,29 @@ import java.util.UUID;
 @Repository
 public interface OutboxRepository extends JpaRepository<Outbox, UUID> {
 
-    @Query("""
-    select o
-    from Outbox o
-    where o.status = :status
-      and o.nextAttemptAt <= :now
-    order by o.nextAttemptAt, o.createdAt, o.id
-    """)
-    List<Outbox> findReadyToPublish(
-            @Param("status") String status,
-            @Param("now") Instant now,
-            Pageable pageable
-    );
-
-    @Modifying
     @Transactional
-    @Query("""
-    update Outbox o
-    set o.attemptCount = o.attemptCount + 1
-    where o.id = :id
-      and o.status = 'pending'
-    """)
-    int incrementAttemptCount(@Param("id") UUID id);
+    @Query(value = """
+    WITH claimed AS (
+        SELECT id
+        FROM outbox
+        WHERE status = 'pending'
+          AND next_attempt_at <= :now
+        ORDER BY next_attempt_at, created_at, id
+        LIMIT :batchSize
+        FOR UPDATE SKIP LOCKED
+    )
+    UPDATE outbox o
+    SET attempt_count = o.attempt_count + 1,
+        next_attempt_at = :leaseUntil
+    FROM claimed
+    WHERE o.id = claimed.id
+    RETURNING o.*
+    """, nativeQuery = true)
+    List<Outbox> claimReadyToPublish(
+            @Param("now") Instant now,
+            @Param("leaseUntil") Instant leaseUntil,
+            @Param("batchSize") int batchSize
+    );
 
     @Modifying
     @Transactional

@@ -1,7 +1,6 @@
 package ru.volunteerproject.authservice.component;
 
 
-import org.springframework.data.domain.PageRequest;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -9,6 +8,8 @@ import ru.volunteerproject.authservice.model.Outbox;
 import ru.volunteerproject.authservice.model.OutboxRepository;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -16,6 +17,11 @@ import java.util.concurrent.TimeoutException;
 
 @Component
 public class OutboxPublisher {
+
+    private static final int BATCH_SIZE = 100;
+    private static final Duration CLAIM_LEASE = Duration.ofSeconds(60);
+    private static final Duration RETRY_DELAY = Duration.ofSeconds(10);
+    private static final long SEND_TIMEOUT_SECONDS = 30;
 
     private final OutboxRepository outboxRepository;
     private final Clock clock;
@@ -29,22 +35,20 @@ public class OutboxPublisher {
 
     @Scheduled(fixedDelay = 1000)
     public void publishMessages(){
-        List<Outbox> messages= outboxRepository.findReadyToPublish(
-                "pending",
-                clock.instant(),
-                PageRequest.of(0, 100));
+        Instant now = clock.instant();
+        List<Outbox> messages = outboxRepository.claimReadyToPublish(
+                now,
+                now.plus(CLAIM_LEASE),
+                BATCH_SIZE
+        );
 
-        for (Outbox message: messages){
-            int updated = outboxRepository.incrementAttemptCount(message.getId());
-            if (updated == 0){
-                continue;
-            }
+        for (Outbox message : messages){
             try {
                 kafkaTemplate.send(
                         message.getTopic(),
                         message.getUserId().toString(),
                         message.getPayload()
-                ).get(30, TimeUnit.SECONDS);
+                ).get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -52,7 +56,7 @@ public class OutboxPublisher {
             } catch (ExecutionException | TimeoutException | RuntimeException e) {
                 outboxRepository.recordFailure(
                         message.getId(), e.toString(),
-                        clock.instant().plusSeconds(10));
+                        clock.instant().plus(RETRY_DELAY));
                 continue;
             }
             outboxRepository.markPublished(message.getId(), clock.instant());

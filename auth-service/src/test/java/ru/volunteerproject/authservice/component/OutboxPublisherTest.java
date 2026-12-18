@@ -8,7 +8,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import ru.volunteerproject.authservice.model.Outbox;
@@ -31,6 +30,8 @@ import static org.mockito.Mockito.*;
 class OutboxPublisherTest {
 
     private static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
+    private static final Instant LEASE_UNTIL = NOW.plusSeconds(60);
+    private static final int BATCH_SIZE = 100;
     private static final String TOPIC = "profile-create-requests";
 
     @Mock
@@ -48,12 +49,23 @@ class OutboxPublisherTest {
     }
 
     @Test
-    void publishesMessageAndMarksPublished() {
+    void doesNothingWhenNoMessagesClaimed() {
+        when(outboxRepository.claimReadyToPublish(NOW, LEASE_UNTIL, BATCH_SIZE))
+                .thenReturn(List.of());
+
+        outboxPublisher.publishMessages();
+
+        verifyNoInteractions(kafkaTemplate);
+        verify(outboxRepository, never()).markPublished(any(), any());
+        verify(outboxRepository, never()).recordFailure(any(), any(), any());
+    }
+
+    @Test
+    void publishesClaimedMessageAndMarksPublished() {
         Outbox msg = outbox("{\"a\":1}");
 
-        when(outboxRepository.findReadyToPublish("pending", NOW, PageRequest.of(0, 100)))
+        when(outboxRepository.claimReadyToPublish(NOW, LEASE_UNTIL, BATCH_SIZE))
                 .thenReturn(List.of(msg));
-        when(outboxRepository.incrementAttemptCount(msg.getId())).thenReturn(1);
         when(kafkaTemplate.send(TOPIC, msg.getUserId().toString(), msg.getPayload()))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
@@ -70,10 +82,8 @@ class OutboxPublisherTest {
         Outbox failing = outbox("{\"n\":1}");
         Outbox succeeding = outbox("{\"n\":2}");
 
-        when(outboxRepository.findReadyToPublish("pending", NOW, PageRequest.of(0, 100)))
+        when(outboxRepository.claimReadyToPublish(NOW, LEASE_UNTIL, BATCH_SIZE))
                 .thenReturn(List.of(failing, succeeding));
-        when(outboxRepository.incrementAttemptCount(failing.getId())).thenReturn(1);
-        when(outboxRepository.incrementAttemptCount(succeeding.getId())).thenReturn(1);
 
         String expectedErrorSubstring = stubFailure.stub(kafkaTemplate, failing);
         when(kafkaTemplate.send(TOPIC, succeeding.getUserId().toString(), succeeding.getPayload()))
@@ -98,9 +108,8 @@ class OutboxPublisherTest {
         CompletableFuture<SendResult<String, String>> interruptedFuture = mock(CompletableFuture.class);
         when(interruptedFuture.get(30, TimeUnit.SECONDS)).thenThrow(new InterruptedException("shutdown"));
 
-        when(outboxRepository.findReadyToPublish("pending", NOW, PageRequest.of(0, 100)))
+        when(outboxRepository.claimReadyToPublish(NOW, LEASE_UNTIL, BATCH_SIZE))
                 .thenReturn(List.of(first, second));
-        when(outboxRepository.incrementAttemptCount(first.getId())).thenReturn(1);
         when(kafkaTemplate.send(TOPIC, first.getUserId().toString(), first.getPayload()))
                 .thenReturn(interruptedFuture);
 
@@ -112,7 +121,7 @@ class OutboxPublisherTest {
             Thread.interrupted();
         }
 
-        verify(outboxRepository, never()).incrementAttemptCount(second.getId());
+        verify(kafkaTemplate, never()).send(TOPIC, second.getUserId().toString(), second.getPayload());
         verify(outboxRepository, never()).recordFailure(any(), any(), any());
         verify(outboxRepository, never()).markPublished(any(), any());
     }

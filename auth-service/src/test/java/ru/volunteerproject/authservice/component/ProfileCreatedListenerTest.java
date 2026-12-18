@@ -10,6 +10,7 @@ import ru.volunteerproject.authservice.data.ProfileCreated;
 import ru.volunteerproject.authservice.service.AuthService;
 
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -45,20 +46,21 @@ class ProfileCreatedListenerTest {
         UUID userId = UUID.randomUUID();
         CompletableFuture<IssuedTokens> wait = registrationWaitRegistry.registerWait(userId);
 
-        when(authService.createSessionForActiveUser(userId)).thenReturn(ISSUED_TOKENS);
+        when(authService.createSessionForActiveUser(userId)).thenReturn(Optional.of(ISSUED_TOKENS));
 
         profileCreatedListener.onProfileCreated(new ProfileCreated(UUID.randomUUID(), userId));
 
         assertThat(wait).isCompletedWithValue(ISSUED_TOKENS);
         verify(authService).createSessionForActiveUser(userId);
         verify(authService, never()).activateUser(any());
+        verify(authService, never()).logout(any());
     }
 
     @Test
     void duplicateEventActivatesUserWithoutCreatingSecondSession() {
         UUID userId = UUID.randomUUID();
         CompletableFuture<IssuedTokens> wait = registrationWaitRegistry.registerWait(userId);
-        when(authService.createSessionForActiveUser(userId)).thenReturn(ISSUED_TOKENS);
+        when(authService.createSessionForActiveUser(userId)).thenReturn(Optional.of(ISSUED_TOKENS));
 
         profileCreatedListener.onProfileCreated(new ProfileCreated(UUID.randomUUID(), userId));
         profileCreatedListener.onProfileCreated(new ProfileCreated(UUID.randomUUID(), userId));
@@ -66,6 +68,35 @@ class ProfileCreatedListenerTest {
         assertThat(wait).isCompletedWithValue(ISSUED_TOKENS);
         verify(authService, times(1)).createSessionForActiveUser(userId);
         verify(authService, times(1)).activateUser(userId);
+    }
+
+    @Test
+    void failsWaiterWithoutLoggingOutWhenUserIsNotFound() {
+        UUID userId = UUID.randomUUID();
+        CompletableFuture<IssuedTokens> wait = registrationWaitRegistry.registerWait(userId);
+        when(authService.createSessionForActiveUser(userId)).thenReturn(Optional.empty());
+
+        profileCreatedListener.onProfileCreated(new ProfileCreated(UUID.randomUUID(), userId));
+
+        assertThat(wait).isCompletedExceptionally();
+        assertThat(registrationWaitRegistry.findWait(userId)).isNull();
+        verify(authService, never()).logout(any());
+        verify(authService, never()).activateUser(any());
+    }
+
+    @Test
+    void revokesOrphanedSessionWhenWaiterCancelsDuringSessionCreation() {
+        UUID userId = UUID.randomUUID();
+        CompletableFuture<IssuedTokens> wait = registrationWaitRegistry.registerWait(userId);
+        when(authService.createSessionForActiveUser(userId)).thenAnswer(inv -> {
+            // Simulate HTTP timeout cancelling the waiter while the session is being created
+            wait.cancel(false);
+            return Optional.of(ISSUED_TOKENS);
+        });
+
+        profileCreatedListener.onProfileCreated(new ProfileCreated(UUID.randomUUID(), userId));
+
+        verify(authService).logout(ISSUED_TOKENS.refreshToken());
     }
 
     @Test

@@ -12,7 +12,9 @@ import ru.volunteerproject.authservice.error.RegistrationPendingException;
 import ru.volunteerproject.authservice.service.AuthService;
 import ru.volunteerproject.authservice.service.RefreshCookieService;
 
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 @RestController
 @RequestMapping("/api/v1")
@@ -26,15 +28,31 @@ public class AuthController {
         this.refreshCookieService = refreshCookieService;
     }
 
-
     @PostMapping("/auth/register")
     DeferredResult<ResponseEntity<AuthTokenResponse>> register(@Valid @RequestBody LoginRequest request) {
         var deferred = new DeferredResult<ResponseEntity<AuthTokenResponse>>(30_000L);
         CompletableFuture<IssuedTokens> future = authService.startRegistration(request.email(), request.password());
 
-        future.thenAccept(tokens ->
-                deferred.setResult(buildAuthResponse(HttpStatus.CREATED, tokens))
-        );
+        future.whenComplete((tokens, ex) -> {
+            if (ex == null) {
+                deferred.setResult(buildAuthResponse(HttpStatus.CREATED, tokens));
+                return;
+            }
+            Throwable cause = (ex instanceof CompletionException && ex.getCause() != null)
+                    ? ex.getCause()
+                    : ex;
+            if (cause instanceof CancellationException) {
+                return;
+            }
+            deferred.setErrorResult(cause);
+        });
+
+        deferred.onError(ex -> future.cancel(false));
+        deferred.onCompletion(() -> {
+            if (!future.isDone()) {
+                future.cancel(false);
+            }
+        });
         deferred.onTimeout(() -> {
             future.cancel(false);
             deferred.setErrorResult(new RegistrationPendingException());

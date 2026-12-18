@@ -2,7 +2,10 @@ package ru.volunteerproject.authservice.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import ru.volunteerproject.authservice.component.RegistrationWaitRegistry;
 import jakarta.transaction.Transactional;
 import org.slf4j.Logger;
@@ -23,6 +26,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -68,12 +72,21 @@ public class AuthService {
     }
 
     @Transactional
-    public CompletableFuture<IssuedTokens> startRegistration(
-            String email,
-            String password) {
-
+    public CompletableFuture<IssuedTokens> startRegistration(String email, String password) {
         User user = createUser(email, password);
-        return registrationWaitRegistry.registerWait(user.getId());
+        CompletableFuture<IssuedTokens> future = registrationWaitRegistry.registerWait(user.getId());
+
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) {
+                        future.cancel(false);
+                    }
+                }
+            });
+        }
+        return future;
     }
 
     @Transactional
@@ -84,7 +97,14 @@ public class AuthService {
             throw new EmailAlreadyExistsException();
         }
         String passwordHash = passwordEncoder.encode(password);
-        User user = userRepository.save(new User(normalizedEmail, passwordHash));
+        User user;
+        try {
+            // Flush immediately so a concurrent duplicate-email insert fails here instead of at commit time.
+            user = userRepository.saveAndFlush(new User(normalizedEmail, passwordHash));
+        } catch (DataIntegrityViolationException e) {
+            // Other User columns are internally controlled, so integrity errors here indicate a duplicate email.
+            throw new EmailAlreadyExistsException();
+        }
 
         UUID messageId = UUID.randomUUID();
         CreateProfile command = new CreateProfile(
@@ -115,13 +135,20 @@ public class AuthService {
 
     @Transactional
     public void activateUser(UUID userId) {
-        userRepository.activeUser(userId);
+        if (userRepository.activeUser(userId) == 0) {
+            LOGGER.warn("auth_operation_skipped operation=activateUser reason=user_not_found userId={}", userId);
+        }
     }
 
     @Transactional
-    public IssuedTokens createSessionForActiveUser(UUID userId) {
-        userRepository.activeUser(userId);
-        return createSession(userId, clock.instant());
+    public Optional<IssuedTokens> createSessionForActiveUser(UUID userId) {
+        // Return Optional.empty() instead of null so callers must handle a missing user explicitly
+        // without NPEs, and Kafka consumers can avoid retrying unknown-user poison events.
+        if (userRepository.activeUser(userId) == 0) {
+            LOGGER.warn("auth_operation_skipped operation=createSessionForActiveUser reason=user_not_found userId={}", userId);
+            return Optional.empty();
+        }
+        return Optional.of(createSession(userId, clock.instant()));
     }
 
     @Transactional
@@ -210,7 +237,7 @@ public class AuthService {
 
         String refreshTokenHash = Arrays.toString(refreshTokenService.hash(refreshToken));
         Session session = sessionRepository
-                .findByRefreshTokenHash(refreshTokenHash)
+                .findForUpdateByRefreshTokenHash(refreshTokenHash)
                 .orElse(null);
 
         if (session == null) {
