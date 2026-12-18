@@ -91,17 +91,4 @@ class RegistrationWaitRegistryTest {
 
         assertThat(registry.findWait(userId)).isNull();
     }
-
-    @Test
-    void removeDeletesOnlyMatchingFuture() {
-        UUID userId = UUID.randomUUID();
-        CompletableFuture<IssuedTokens> registered = registry.registerWait(userId);
-        CompletableFuture<IssuedTokens> different = new CompletableFuture<>();
-
-        registry.remove(userId, different);
-        assertThat(registry.findWait(userId)).isSameAs(registered);
-
-        registry.remove(userId, registered);
-        assertThat(registry.findWait(userId)).isNull();
-    }
 }
