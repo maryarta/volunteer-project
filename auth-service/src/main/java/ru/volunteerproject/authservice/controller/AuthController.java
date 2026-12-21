@@ -30,7 +30,7 @@ public class AuthController {
 
     @PostMapping("/auth/register")
     DeferredResult<ResponseEntity<AuthTokenResponse>> register(@Valid @RequestBody LoginRequest request) {
-        var deferred = new DeferredResult<ResponseEntity<AuthTokenResponse>>(30_000L);
+        var deferred = new DeferredResult<ResponseEntity<AuthTokenResponse>>(7_000L);
         CompletableFuture<IssuedTokens> future = authService.startRegistration(request.email(), request.password());
 
         future.whenComplete((tokens, ex) -> {

@@ -44,11 +44,11 @@ erDiagram
         uuid session_id PK
         uuid user_id FK
         text refresh_token_hash "Hash of the current refresh token"
-        timestamp created_at "Session creation timestamp"
-        timestamp updated_at "Session update timestamp"
-        timestamp refreshed_at "Last successful token refresh"
-        timestamp expires_at "Refresh token expiration time"
-        timestamp revoked_at "Revocation timestamp; NULL if not revoked"
+        timestamptz created_at "Session creation timestamp"
+        timestamptz updated_at "Session update timestamp"
+        timestamptz refreshed_at "Last successful token refresh"
+        timestamptz expires_at "Refresh token expiration time"
+        timestamptz revoked_at "Revocation timestamp; NULL if not revoked"
     }
 
     Outbox {
@@ -56,12 +56,12 @@ erDiagram
         uuid user_id "User ID; no FK"
         varchar message_type "CreateProfile"
         varchar topic "Kafka topic"
-        json payload "Message payload"
+        jsonb payload "Message payload"
         varchar status "pending, published"
-        timestamp created_at "Creation timestamp"
-        timestamp published_at "Publish confirmation; NULL before sending"
+        timestamptz created_at "Creation timestamp"
+        timestamptz published_at "Publish confirmation; NULL before sending"
         int attempt_count "Number of attempts; DEFAULT 0"
-        timestamp next_attempt_at "Next retry time; initially created_at"
+        timestamptz next_attempt_at "Next retry time; initially created_at"
         text last_error "Last send error; NULL allowed"
     }
 ```

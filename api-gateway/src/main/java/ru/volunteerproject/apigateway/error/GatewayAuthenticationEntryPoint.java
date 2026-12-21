@@ -2,6 +2,7 @@ package ru.volunteerproject.apigateway.error;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.server.ServerAuthenticationEntryPoint;
@@ -24,10 +25,13 @@ public class GatewayAuthenticationEntryPoint implements ServerAuthenticationEntr
 
     @Override
     public Mono<Void> commence(ServerWebExchange exchange, AuthenticationException exception) {
+        if (!exchange.getResponse().isCommitted()) {
+            exchange.getResponse().getHeaders().set(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
+        }
         Mono<Void> response = errorWriter.write(
                 exchange,
                 HttpStatus.UNAUTHORIZED,
-                "unauthorized",
+                "UNAUTHORIZED",
                 "Сессия недействительна"
         );
         String method = exchange.getRequest().getMethod().name();

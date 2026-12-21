@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.http.HttpHeaders;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
@@ -64,15 +65,25 @@ class GatewaySecurityTests {
     void publicHelpAllowsAnonymousButRejectsExpiredToken() {
         client.get().uri("/api/v1/help/tasks").exchange().expectStatus().isOk();
         client.get().uri("/api/v1/help/tasks").header("Authorization", "Bearer expired")
-                .exchange().expectStatus().isUnauthorized();
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectHeader().valueEquals(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
         verify(decoder).decode("expired");
     }
 
     @Test
     void protectedHelpRequiresValidAuthentication() {
-        client.post().uri("/api/v1/help/tasks").exchange().expectStatus().isUnauthorized();
+        client.post().uri("/api/v1/help/tasks").exchange()
+                .expectStatus().isUnauthorized()
+                .expectHeader().valueEquals(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
         client.post().uri("/api/v1/help/tasks").header("Authorization", "Bearer expired")
-                .exchange().expectStatus().isUnauthorized();
+                .exchange()
+                .expectStatus().isUnauthorized()
+                .expectHeader().valueEquals(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
+        client.get().uri("/api/v1/help/me/profile").exchange().expectStatus().isUnauthorized();
+        client.put().uri("/api/v1/help/me/profile").exchange().expectStatus().isUnauthorized();
+        client.patch().uri("/api/v1/help/me/profile").exchange().expectStatus().isUnauthorized();
+        client.get().uri("/api/v1/help/profiles/" + UUID.randomUUID()).exchange().expectStatus().isUnauthorized();
     }
 
     @Test
@@ -86,6 +97,14 @@ class GatewaySecurityTests {
         client.post().uri("/api/v1/help/tasks").header("Authorization", "Bearer valid")
                 .exchange().expectStatus().isOk();
         client.get().uri("/api/v1/help/tasks").header("Authorization", "Bearer valid")
+                .exchange().expectStatus().isOk();
+        client.get().uri("/api/v1/help/me/profile").header("Authorization", "Bearer valid")
+                .exchange().expectStatus().isOk();
+        client.put().uri("/api/v1/help/me/profile").header("Authorization", "Bearer valid")
+                .exchange().expectStatus().isOk();
+        client.patch().uri("/api/v1/help/me/profile").header("Authorization", "Bearer valid")
+                .exchange().expectStatus().isOk();
+        client.get().uri("/api/v1/help/profiles/" + UUID.randomUUID()).header("Authorization", "Bearer valid")
                 .exchange().expectStatus().isOk();
 
     }

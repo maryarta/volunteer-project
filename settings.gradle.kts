@@ -1,4 +1,4 @@
-rootProject.name = "volunteer_project"
+rootProject.name = "volunteer-project"
 
 include("api-gateway")
 include("auth-service")

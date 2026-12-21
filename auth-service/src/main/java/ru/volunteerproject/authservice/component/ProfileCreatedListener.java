@@ -1,6 +1,7 @@
 package ru.volunteerproject.authservice.component;
 
 import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.annotation.TopicPartition;
 import org.springframework.stereotype.Component;
 import ru.volunteerproject.authservice.data.IssuedTokens;
 import ru.volunteerproject.authservice.data.ProfileCreated;
@@ -22,8 +23,11 @@ public class ProfileCreatedListener {
     }
 
     @KafkaListener(
-            topics = "${app.kafka.profile-created-topic}",
-            groupId = "${app.kafka.auth-group}"
+            groupId = "${app.kafka.auth-group}",
+            topicPartitions = @TopicPartition(
+                    topic = "${app.kafka.profile-created-topic}",
+                    partitions = "${app.kafka.reply-partition}"
+            )
     )
     public void onProfileCreated(ProfileCreated event) {
         CompletableFuture<IssuedTokens> future = registrationWaitRegistry.findWait(event.getUserId());

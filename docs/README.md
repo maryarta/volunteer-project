@@ -3,6 +3,9 @@
 # Volunteer Finder Service
 A service for quickly and easily creating requests for help and finding volunteers.
 
+## Documentation
+- [API Specification (OpenAPI)](openapi.yaml) — endpoint contracts
+
 ## How It Works
 1. A user registers and fills out their profile.
 2. They create a request describing the help needed, the location, and any additional details.
@@ -18,6 +21,12 @@ The project consists of three services.
 ### API Gateway:
 * Validates JWTs and injects internal headers with user information.
 * Routes requests to the corresponding services.
+* Limits request rates for every route using Redis:
+  * **Per-client limit:** limits requests per IP address on public routes and per user on protected routes.
+  * **Global limit:** caps total requests per route across all users.
+  * **When a limit is exceeded:** returns `429 Too Many Requests` (`code: RATE_LIMITED`) with a `Retry-After` header.
+  * **If Redis is down:** requests fail with `500` instead of bypassing limits.
+  * **Configuration:** per-minute limits are set in `application.properties` under `gateway.rate-limits.endpoints[...]` and `gateway.rate-limits.global-endpoints[...]`.
 
 ### Auth Service:
 * Registers users.

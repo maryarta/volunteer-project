@@ -53,7 +53,7 @@ public class GatewayWebExceptionHandler implements WebExceptionHandler {
             Mono<Void> response = errorWriter.write(
                     exchange,
                     HttpStatus.INTERNAL_SERVER_ERROR,
-                    "internal_error",
+                    "INTERNAL_ERROR",
                     "Что-то пошло не так, попробуйте ещё раз"
             );
             log.atError()
@@ -75,7 +75,7 @@ public class GatewayWebExceptionHandler implements WebExceptionHandler {
             Mono<Void> response = errorWriter.write(
                     exchange,
                     HttpStatus.TOO_MANY_REQUESTS,
-                    "rate_limited",
+                    "RATE_LIMITED",
                     "Слишком много запросов, попробуйте позже"
             );
             String retryAfter = retryAfter(exchange);
@@ -95,7 +95,7 @@ public class GatewayWebExceptionHandler implements WebExceptionHandler {
         Mono<Void> response = errorWriter.write(
                 exchange,
                 HttpStatus.INTERNAL_SERVER_ERROR,
-                "internal_error",
+                "INTERNAL_ERROR",
                 "Что-то пошло не так, попробуйте ещё раз"
         );
         String downstreamFailureType = downstreamFailureType(exchange, error);
