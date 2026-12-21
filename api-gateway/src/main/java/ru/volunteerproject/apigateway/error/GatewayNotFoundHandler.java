@@ -38,7 +38,7 @@ public class GatewayNotFoundHandler {
         return errorWriter.write(
                 exchange,
                 HttpStatus.NOT_FOUND,
-                "not_found",
+                "NOT_FOUND",
                 "Маршрут не найден"
         );
     }

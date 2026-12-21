@@ -59,8 +59,6 @@ class GatewayIntegrationTests {
     void resetState() throws Exception {
         auth.resetAll();
         help.resetAll();
-
-        // Очищаем Redis, созданный этим тестовым классом
         var result = redis.execInContainer("redis-cli", "FLUSHALL");
         assertEquals(0, result.getExitCode());
     }
@@ -97,8 +95,8 @@ class GatewayIntegrationTests {
                 .exchange()
                 .expectStatus().isUnauthorized()
                 .expectBody()
-                .jsonPath("$.code").isEqualTo("unauthorized")
-                .jsonPath("$.request_id").isEqualTo("unauthorized-test");
+                .jsonPath("$.code").isEqualTo("UNAUTHORIZED")
+                .jsonPath("$.requestId").isEqualTo("unauthorized-test");
 
         help.verify(0, anyRequestedFor(anyUrl()));
     }

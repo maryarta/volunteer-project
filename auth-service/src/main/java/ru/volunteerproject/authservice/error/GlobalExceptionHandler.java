@@ -6,9 +6,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
-import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
@@ -16,6 +18,7 @@ import ru.volunteerproject.authservice.logging.RequestLoggingFilter;
 import ru.volunteerproject.authservice.service.RefreshCookieService;
 
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -71,27 +74,40 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ResponseEntity<ErrorResponse> handleValidation(
             MethodArgumentNotValidException exception,
-            HttpServletRequest request) {
-
+            HttpServletRequest request
+    ) {
+        String invalidFields = exception.getBindingResult().getFieldErrors().stream()
+                .map(FieldError::getField)
+                .distinct()
+                .collect(Collectors.joining(", "));
+        String message = invalidFields.isEmpty()
+                ? "Некорректные данные запроса"
+                : "Некорректные поля: " + invalidFields;
         return errorResponse(
                 HttpStatus.BAD_REQUEST,
-                "VALIDATION_FAILED",
-                "Запрос не прошёл проверку",
+                "VALIDATION_ERROR",
+                message,
                 requestId(request)
         );
     }
 
-    @ExceptionHandler(MissingRequestHeaderException.class)
-    ResponseEntity<ErrorResponse> handleMissingHeader(
-            MissingRequestHeaderException exception,
-            HttpServletRequest request
-    ) {
-        String requestId = requestId(request);
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    ResponseEntity<ErrorResponse> handleUnreadableBody(HttpServletRequest request) {
         return errorResponse(
                 HttpStatus.BAD_REQUEST,
-                "VALIDATION_FAILED",
-                "Запрос не прошёл проверку",
-                requestId
+                "VALIDATION_ERROR",
+                "Некорректное или пустое тело запроса (ожидается JSON)",
+                requestId(request)
+        );
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    ResponseEntity<ErrorResponse> handleUnsupportedMediaType(HttpServletRequest request) {
+        return errorResponse(
+                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                "UNSUPPORTED_MEDIA_TYPE",
+                "Неподдерживаемый Content-Type",
+                requestId(request)
         );
     }
 

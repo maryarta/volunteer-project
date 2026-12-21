@@ -8,6 +8,8 @@ info:
     Task statuses:
     open — looking for volunteers, in_progress — in progress, closed — closed without completion,
     completed — completed.
+    Every response includes the X-Request-Id correlation header (reusing a valid client-supplied X-Request-Id or generating a UUID); error bodies also include requestId.
+    Unexpected server errors (500, including rate-limiter backend outages) return the Error schema with code INTERNAL_ERROR.
 tags:
   - name: Auth
     description: |-
@@ -15,14 +17,20 @@ tags:
       a session is valid for 7 days without refresh and is extended by 7 days on each refresh,
       up to a maximum of 28 days from creation.
       JWT sub contains the user UUID (assigned by Auth, shared across all services).
+      All /api/v1/auth/* endpoints require a valid Origin header matching the server's allowed origins (missing or disallowed Origin returns 403 ORIGIN_NOT_ALLOWED).
       Cross-origin requests require credentials and CORS with an explicitly allowed origin.
       Password recovery and email verification are planned for a future version.
+  - name: Profiles
+    description: User profiles (JSON; profile photo is planned for a future version)
   - name: Tasks
     description: Help requests
   - name: TaskResponses
     description: Volunteer responses
 paths:
   /api/v1/auth/register:
+    parameters:
+      - $ref: '#/components/parameters/Origin'
+      - $ref: '#/components/parameters/RequestId'
     post:
       tags: [Auth]
       operationId: registerUser
@@ -48,17 +56,30 @@ paths:
           $ref: '#/components/responses/AuthOriginRejected'
         '409':
           description: Email is already taken, including by a pending registration (EMAIL_ALREADY_EXISTS).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '503':
           description: Activation is not yet complete (REGISTRATION_PENDING); no tokens issued.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
   /api/v1/auth/login:
+    parameters:
+      - $ref: '#/components/parameters/Origin'
+      - $ref: '#/components/parameters/RequestId'
     post:
       tags: [Auth]
       operationId: login
@@ -82,11 +103,21 @@ paths:
           $ref: '#/components/responses/AuthOriginRejected'
         '409':
           description: Account is not yet activated (ACCOUNT_NOT_ACTIVE).
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /api/v1/auth/refresh:
+    parameters:
+      - $ref: '#/components/parameters/Origin'
+      - $ref: '#/components/parameters/RequestId'
     post:
       tags: [Auth]
       operationId: refreshTokens
@@ -106,7 +137,12 @@ paths:
           $ref: '#/components/responses/AuthUnauthorized'
         '403':
           $ref: '#/components/responses/AuthOriginRejected'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /api/v1/auth/logout:
+    parameters:
+      - $ref: '#/components/parameters/Origin'
+      - $ref: '#/components/parameters/RequestId'
     post:
       tags: [Auth]
       operationId: logout
@@ -127,22 +163,163 @@ paths:
               $ref: '#/components/headers/ClearRefreshCookie'
             Cache-Control:
               $ref: '#/components/headers/NoStore'
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
         '401':
           description: Refresh token is missing or invalid; no active session was revoked.
           headers:
             Set-Cookie:
               $ref: '#/components/headers/ClearRefreshCookie'
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '403':
           $ref: '#/components/responses/AuthOriginRejected'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/help/me/profile:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags:
+        - Profiles
+      operationId: getMyProfile
+      summary: Get current user's profile
+      description: |-
+        Returns the current user's profile, including an incomplete one (profileStatus=incomplete),
+        so the client can direct the user to complete their profile.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: User profile
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    put:
+      tags:
+        - Profiles
+      operationId: completeMyProfile
+      summary: Complete or fully replace current user's profile
+      description: |-
+        Atomically saves displayName, birthDate, contact, and optional bio, and sets profileStatus to complete.
+        Omitting bio or passing an empty string clears the bio.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompleteProfileRequest'
+      responses:
+        '200':
+          description: Profile saved
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    patch:
+      tags:
+        - Profiles
+      operationId: updateMyProfile
+      summary: Partially update current user's profile
+      description: |-
+        Available only for a completed profile (profileStatus=complete), otherwise 409 PROFILE_INCOMPLETE.
+        Omitted fields keep their current values; an empty bio string clears the bio.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Profile updated
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/v1/help/profiles/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      tags:
+        - Profiles
+      operationId: getUserProfile
+      summary: Get a user's profile
+      description: |-
+        Available to authenticated users. Returns the user's profile fields.
+        The contact field is included only if the caller and the target user share at least one
+        approved task response (one is the task author and the other is the approved volunteer,
+        including on completed tasks), or if the caller is viewing their own profile; otherwise contact is omitted.
+        If the user is not found or their profile is still incomplete, returns 404.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Profile found
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /api/v1/help/tasks:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
     post:
       summary: Create a task
       description: |-
-        Available to authenticated users. The author is determined from the token.
+        Available to authenticated users with a completed profile (profileStatus=complete),
+        otherwise 403 PROFILE_INCOMPLETE. The author is determined from the token.
         Help description and location are required.
         Photos, videos, number of volunteers, and offer in return are optional.
 
@@ -167,6 +344,9 @@ paths:
       responses:
         '201':
           description: Task created
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
@@ -175,10 +355,14 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     get:
       summary: List tasks
       description: |-
@@ -222,6 +406,9 @@ paths:
       responses:
         '200':
           description: Page of tasks; items is empty if no results match.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
@@ -251,9 +438,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /api/v1/help/tasks/{taskId}:
     parameters:
       - $ref: '#/components/parameters/TaskId'
+      - $ref: '#/components/parameters/RequestId'
     get:
       summary: Get a task
       description: Public view of a specific task.
@@ -264,12 +454,19 @@ paths:
       responses:
         '200':
           description: Task found
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     patch:
       summary: Update a task
       description: |-
@@ -298,6 +495,9 @@ paths:
       responses:
         '200':
           description: Task updated
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
@@ -316,6 +516,8 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     delete:
       summary: Delete a task
       description: |-
@@ -331,6 +533,11 @@ paths:
       responses:
         '204':
           description: Task deleted
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -339,13 +546,17 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /api/v1/help/tasks/{taskId}/responses:
     parameters:
       - $ref: '#/components/parameters/TaskId'
+      - $ref: '#/components/parameters/RequestId'
     post:
       summary: Respond to a task
       description: |-
-        Authenticated users only; volunteerId is determined from the token.
+        Authenticated users with a completed profile only (profileStatus=complete),
+        otherwise 403 PROFILE_INCOMPLETE; volunteerId is determined from the token.
         Creates a new pending response without assigning the volunteer or changing the task status.
         The author cannot respond to their own task (403). If acceptingResponses=false, returns 409.
         After rejected, withdrawn, or cancelled, a new response with a new ID can be created.
@@ -358,10 +569,15 @@ paths:
       responses:
         '201':
           description: Response created and awaiting author approval
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -370,6 +586,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     get:
       summary: List responses for a task
       description: Task author only. Returns all responses, including rejected and withdrawn ones.
@@ -381,6 +599,9 @@ paths:
       responses:
         '200':
           description: Operation succeeded
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
@@ -393,6 +614,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
       parameters:
         - name: status
           in: query
@@ -405,6 +628,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/TaskId'
       - $ref: '#/components/parameters/ResponseId'
+      - $ref: '#/components/parameters/RequestId'
     get:
       summary: Get a response
       description: Available to the task author and the response author. A missing response or one belonging to another task returns 404.
@@ -416,16 +640,23 @@ paths:
       responses:
         '200':
           description: Operation succeeded
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     patch:
       summary: Approve or reject a response
       description: |-
@@ -448,6 +679,9 @@ paths:
       responses:
         '200':
           description: Operation succeeded
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
@@ -462,6 +696,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
       requestBody:
         required: true
         content:
@@ -488,10 +726,15 @@ paths:
       responses:
         '200':
           description: Operation succeeded
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -500,7 +743,11 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /api/v1/help/me/responses:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
     get:
       summary: List current user's responses
       description: User is determined from the token. Returns the user's responses and decisions on them, including the history of repeated responses.
@@ -512,6 +759,9 @@ paths:
       responses:
         '200':
           description: Operation succeeded
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
@@ -520,6 +770,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
       parameters:
         - name: status
           in: query
@@ -530,13 +782,15 @@ paths:
           in: query
           description: Optional filter by task.
           schema:
-            type: string
-            minLength: 1
+            type: integer
+            format: int64
+            minimum: 1
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
   /api/v1/help/tasks/{taskId}/status:
     parameters:
       - $ref: '#/components/parameters/TaskId'
+      - $ref: '#/components/parameters/RequestId'
     patch:
       summary: Change task status
       description: |-
@@ -569,6 +823,9 @@ paths:
       responses:
         '200':
           description: Operation succeeded
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
           content:
             application/json:
               schema:
@@ -583,6 +840,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
       requestBody:
         required: true
         content:
@@ -600,23 +861,33 @@ components:
       type: http
       scheme: bearer
   parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: User UUID.
+      schema:
+        type: string
+        format: uuid
     TaskId:
       name: taskId
       in: path
       required: true
       description: Task identifier.
       schema:
-        type: string
-        minLength: 1
-      example: task-42
+        type: integer
+        format: int64
+        minimum: 1
+      example: 42
     ResponseId:
       name: responseId
       in: path
       required: true
       description: Identifier of a response belonging to the specified task.
       schema:
-        type: string
-        minLength: 1
+        type: integer
+        format: int64
+        minimum: 1
     Limit:
       name: limit
       in: query
@@ -634,6 +905,24 @@ components:
         type: integer
         minimum: 0
         default: 0
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      description: Request origin validated against the server's allowed origins; missing or disallowed values return 403 ORIGIN_NOT_ALLOWED.
+      schema:
+        type: string
+        format: uri
+      example: http://localhost:8080
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Optional client-supplied correlation ID (up to 128 non-control characters); echoed in the response X-Request-Id header and Error.requestId, or generated as a UUID if omitted or invalid.
+      schema:
+        type: string
+        maxLength: 128
+      example: '550e8400-e29b-41d4-a716-446655440000'
   headers:
     NoStore:
       description: Prevents caching of responses containing tokens.
@@ -653,6 +942,18 @@ components:
       schema:
         type: string
       example: refreshToken=; Path=/api/v1/auth; Max-Age=0; HttpOnly; Secure; SameSite=Strict
+    RetryAfter:
+      description: Seconds to wait before retrying the request.
+      schema:
+        type: integer
+        minimum: 1
+      example: 7
+    RequestId:
+      description: Correlation ID for tracing the request across services; echoes a valid client-supplied X-Request-Id or a server-generated UUID.
+      schema:
+        type: string
+        maxLength: 128
+      example: '550e8400-e29b-41d4-a716-446655440000'
   requestBodies:
     AuthCredentials:
       required: true
@@ -674,9 +975,10 @@ components:
         password:
           type: string
           format: password
-          minLength: 1
+          minLength: 6
+          pattern: \S
           writeOnly: true
-          description: Password; final complexity policy is defined separately.
+          description: Password (at least 6 characters; whitespace-only strings are not allowed); final complexity policy is defined separately.
     AuthTokenResponse:
       type: object
       additionalProperties: false
@@ -699,6 +1001,116 @@ components:
           format: date-time
           description: 'Session expiration time: now + 7 days (604800 seconds) on creation, extended to min(now + 7 days, createdAt + 28 days) on rotation.'
           example: '2026-11-09T09:00:00Z'
+    ProfileStatus:
+      type: string
+      enum:
+        - incomplete
+        - complete
+      description: incomplete — profile has not been filled out yet; complete — required fields are filled out.
+    MyProfile:
+      type: object
+      required:
+        - id
+        - profileStatus
+        - displayName
+        - birthDate
+        - contact
+      properties:
+        id:
+          type: string
+          format: uuid
+        profileStatus:
+          $ref: '#/components/schemas/ProfileStatus'
+        displayName:
+          type: string
+          nullable: true
+          description: User display name; null until the profile is completed.
+        birthDate:
+          type: string
+          format: date
+          nullable: true
+          description: Date of birth; null until the profile is completed.
+        contact:
+          type: string
+          nullable: true
+          description: Contact phone number in E.164 format; null until the profile is completed.
+          example: '+79991234567'
+        bio:
+          type: string
+          maxLength: 1000
+          description: User bio; omitted if not set or cleared.
+    Profile:
+      type: object
+      required:
+        - id
+        - displayName
+        - age
+      properties:
+        id:
+          type: string
+          format: uuid
+        displayName:
+          type: string
+        age:
+          type: integer
+          minimum: 0
+          description: Age in full years, computed by the server from birthDate.
+        contact:
+          type: string
+          description: Contact phone number in E.164 format; included only when the caller and this user share an approved response (including on completed tasks) or when viewing own profile; omitted otherwise.
+          example: '+79991234567'
+        bio:
+          type: string
+          maxLength: 1000
+          description: User bio; omitted if not set.
+    CompleteProfileRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - displayName
+        - birthDate
+        - contact
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+        birthDate:
+          type: string
+          format: date
+          description: Date of birth in the past; age restrictions are validated by the server.
+        contact:
+          type: string
+          pattern: '^\+[1-9]\d{7,14}$'
+          description: Contact phone number in E.164 format.
+          example: '+79991234567'
+        bio:
+          type: string
+          maxLength: 1000
+          description: Optional bio; omitting the field or passing an empty string clears the value.
+    UpdateProfileRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+        birthDate:
+          type: string
+          format: date
+        contact:
+          type: string
+          pattern: '^\+[1-9]\d{7,14}$'
+          description: New contact phone number in E.164 format; cannot be cleared.
+          example: '+79991234567'
+        bio:
+          type: string
+          maxLength: 1000
+          description: New bio; an empty string clears the value.
     CreateTaskRequest:
       type: object
       additionalProperties: false
@@ -786,7 +1198,7 @@ components:
           description: IDs of attachments to remove from this task; an unknown id returns 400.
           items:
             type: string
-            minLength: 1
+            format: uuid
           maxItems: 10
     TaskStatus:
       type: string
@@ -824,8 +1236,10 @@ components:
           pattern: \S
           description: Optional task title; whitespace-only strings are not allowed.
         id:
-          type: string
-          example: task-42
+          type: integer
+          format: int64
+          minimum: 1
+          example: 42
         authorId:
           type: string
           format: uuid
@@ -889,6 +1303,7 @@ components:
       properties:
         id:
           type: string
+          format: uuid
         url:
           type: string
           format: uri
@@ -908,9 +1323,13 @@ components:
         - updatedAt
       properties:
         id:
-          type: string
+          type: integer
+          format: int64
+          minimum: 1
         taskId:
-          type: string
+          type: integer
+          format: int64
+          minimum: 1
         volunteerId:
           type: string
           format: uuid
@@ -931,6 +1350,7 @@ components:
       required:
         - code
         - message
+        - requestId
       properties:
         code:
           type: string
@@ -940,6 +1360,11 @@ components:
           type: string
           description: Error explanation.
           example: Help location is required
+        requestId:
+          type: string
+          maxLength: 128
+          description: Correlation ID matching the X-Request-Id response header.
+          example: '550e8400-e29b-41d4-a716-446655440000'
     ResponseStatus:
       type: string
       enum:
@@ -1049,6 +1474,8 @@ components:
           $ref: '#/components/headers/RefreshCookie'
         Cache-Control:
           $ref: '#/components/headers/NoStore'
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
@@ -1058,18 +1485,27 @@ components:
         Invalid credentials (INVALID_CREDENTIALS) or missing,
         expired, revoked, or already rotated refresh token (INVALID_REFRESH_TOKEN).
         Access Bearer token is not required for these operations.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     AuthOriginRejected:
       description: Request Origin is not allowed (ORIGIN_NOT_ALLOWED).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     BadRequest:
       description: Invalid parameters or request body.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
@@ -1082,36 +1518,64 @@ components:
           schema:
             type: string
             example: Bearer
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Forbidden:
       description: User is authenticated but does not have permission to perform this operation.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     NotFound:
-      description: Task or response not found, or response does not belong to the specified task.
+      description: Task, response, or profile not found, or response does not belong to the specified task.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Conflict:
-      description: Operation conflicts with the current state of the task or response.
+      description: Operation conflicts with the current state of the task, response, or profile.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     PayloadTooLarge:
       description: Uploaded payload exceeds the allowed size limit.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     UnsupportedMediaType:
       description: Unsupported request Content-Type or attached file format.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Rate limit exceeded (RATE_LIMITED).
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
       content:
         application/json:
           schema:
