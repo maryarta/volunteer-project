@@ -16,8 +16,8 @@ A shared `user_id` (UUID) is generated once in `auth-service` and passed to `hel
 
 Kafka is used for asynchronous user creation across `auth-service` and `help-service`:
 
-- The services use the **Transactional Outbox** pattern to guarantee event delivery to the broker.
-- Messages carry technical identifiers (`message_id`, `user_id`, with `user_id` as the partitioning key).
+- On registration, `auth-service` saves the account (`pending_profile`) and writes a `CreateProfile` command to its `outbox` table in a single transaction; a background `OutboxPublisher` then sends it to `profile-create-requests` (keyed by `user_id`).
+- `auth-service` consumes `ProfileCreated` replies from its assigned partition of `profile-created-replies`, transitions the account to `active`, and completes the waiting registration request if it is still open.
 
 ## User Creation Flow
 
